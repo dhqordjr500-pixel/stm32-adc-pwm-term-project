@@ -35,7 +35,7 @@
  *   TIM1 PWM : 72MHz / ((0+1) x (3599+1)) = 20kHz,   듀티 = CCR1 / 3600
  *   TIM3 트리거: 72MHz / ((71+1) x (999+1)) = 1kHz
  *   ADC 변환 : (55.5 + 12.5) / 12MHz = 5.67us/채널, 2채널 11.3us << 1ms
- *   USART2   : 36MHz / (16 x 115200) = 19.53 -> BRR 19.5625 -> 115,015bps (오차 -0.16%)
+ *   USART2   : 36MHz / (16 x 115200) = 19.53 -> HAL 정수 연산으로 BRR 0x138 (19.5) -> 115,385bps (오차 +0.16%)
  *   IWDG     : LSI 40kHz / 32 = 1.25kHz, (1249+1) / 1.25kHz = 1.0s
  *   DMA 버퍼 : 2채널 x 32스캔 x 2 = 128, 절반 = 32ms, HT/TC 각 15.6회/s (합 31.25회/s)
  */
@@ -66,7 +66,9 @@
 #define PWM_ARR     3599                     /* 72MHz / 3600 = 20kHz (실보드) */
 #endif                    /* TIM1 ARR, MX_TIM1_Init 값과 같아야 함 */
 #define PRINT_MS    250                      /* UART 출력 주기 */
-#define IWDG_TEST   0                        /* 1: 5초 뒤 IWDG 갱신 중단 -> 리셋 시연 */
+#ifndef IWDG_TEST
+#define IWDG_TEST   0                        /* 1: 5초 뒤 IWDG 갱신 중단 -> 리셋 시연 (env:exp_iwdg) */
+#endif
 /* USER CODE END PD */
 
 /* Private macro -------------------------------------------------------------*/
@@ -168,6 +170,12 @@ int main(void)
   snprintf(msg, sizeof msg, "SYSCLK=%lu Hz, ADC 1kHz x2ch / PWM 20kHz / UART 115200\r\n",
            (unsigned long)HAL_RCC_GetSysClockFreq());
   uart_puts(msg);
+#ifdef EXP_PSC63
+  uart_puts("[EXP] TIM3 PSC=63 (example value at 72MHz)\r\n");
+#endif
+#if IWDG_TEST
+  uart_puts("[EXP] IWDG_TEST: refresh stops at 5 s, LD2 HIGH until reset\r\n");
+#endif
 
   /* 받는 쪽(ADC, DMA, PWM)을 먼저 준비하고 마지막에 트리거원(TIM3)을 켠다 */
   #ifdef SIM_PROTEUS
@@ -176,6 +184,12 @@ int main(void)
   __HAL_TIM_SET_AUTORELOAD(&htim1, PWM_ARR);  /* 64MHz / 3200 = 20kHz */
   htim3.Instance->EGR = TIM_EGR_UG;           /* 바뀐 값 즉시 적용 */
   htim1.Instance->EGR = TIM_EGR_UG;
+#endif
+#ifdef EXP_PSC63
+  /* 실험 A (env:exp_psc63): 예제(64MHz)의 PSC 63을 72MHz에 그대로 쓰면
+   * 72MHz / 64 / 1000 = 1.125kHz -> PA6 562.5Hz. AD2로 분주 오류를 확인하는 용도 */
+  __HAL_TIM_SET_PRESCALER(&htim3, 63);
+  htim3.Instance->EGR = TIM_EGR_UG;
 #endif
   if (HAL_ADCEx_Calibration_Start(&hadc1) != HAL_OK) Error_Handler();
   if (HAL_ADC_Start_DMA(&hadc1, (uint32_t *)adc_buf, BUF_LEN) != HAL_OK) Error_Handler();
@@ -200,7 +214,9 @@ int main(void)
       uint32_t v0 = avg_ch[0];
       uint32_t ccr = v0 * (PWM_ARR + 1) / 4096;              /* 0 ~ 3599 */
       __HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_1, ccr);     /* TIM1->CCR1 */
+#if !IWDG_TEST
       HAL_GPIO_WritePin(LD2_GPIO_Port, LD2_Pin, (v0 > 2048) ? GPIO_PIN_SET : GPIO_PIN_RESET);
+#endif
     }
 
     /* 2) 1초마다 HT+TC 콜백 횟수 -> 샘플링이 1kHz로 도는지 확인 (기대값 31 또는 32) */
@@ -228,7 +244,14 @@ int main(void)
 
     /* 4) IWDG 갱신 */
 #if IWDG_TEST
-    if (now - t_boot < 5000) HAL_IWDG_Refresh(&hiwdg);
+    /* 실험 B (env:exp_iwdg): 5초 뒤 갱신을 멈추고 LD2(PA5)를 HIGH로 둔다.
+     * 리셋되면 GPIO가 초기화되어 LOW -> PA5 HIGH 펄스 폭 = 실제 IWDG 타임아웃 */
+    if (now - t_boot < 5000) {
+      HAL_IWDG_Refresh(&hiwdg);
+      HAL_GPIO_WritePin(LD2_GPIO_Port, LD2_Pin, GPIO_PIN_RESET);
+    } else {
+      HAL_GPIO_WritePin(LD2_GPIO_Port, LD2_Pin, GPIO_PIN_SET);
+    }
 #else
     (void)t_boot;
     HAL_IWDG_Refresh(&hiwdg);                                /* IWDG->KR = 0xAAAA */
