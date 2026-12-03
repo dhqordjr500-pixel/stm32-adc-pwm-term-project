@@ -1,0 +1,728 @@
+<!doctype html>
+<html lang="ko"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>ADC 타이머 트리거 DMA 예제설명</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600&family=Noto+Sans+KR:wght@400;500;700&display=swap">
+<style>
+/* Layout: 한 열 예제설명(최대 860px) — 03과의 차이 → 타이머 트리거 → DMA 원형 버퍼 → 시뮬레이터 → 반 버퍼 처리 → ISR/콜백 → 코드 → 실험 → 문제.
+   색 고정: CH0(A0)=파랑, CH1(A1)=주황, 타이머/TRGO=보라, DMA=청록. (ADC 다채널 예제설명과 같은 토큰) */
+:root{
+  --bg:#F2F5F7; --surface:#FFFFFF; --surface2:#E7ECF0; --fg:#14222C; --muted:#52636F; --line:#CBD5DC;
+  --c0:#1D4ED8; --c0-soft:#DCE6FB; --c1:#C2410C; --c1-soft:#FDE6DA; --dma:#0F766E; --dma-soft:#D5F0EC; --tim:#7E22CE; --tim-soft:#EEDFFB;
+  --code-bg:#0F1B24; --code-fg:#D7E3EA; --code-cmt:#7F95A3; --code-kw:#8CC7F5; --code-hl:#F3B27A;
+  --warn:#9A3412; --warn-bg:#FFF1E6; --ok:#166534; --ok-bg:#E4F5EA; --bad:#B91C1C;
+  --font-body:"Noto Sans KR",system-ui,-apple-system,"Segoe UI",sans-serif;
+  --font-mono:"JetBrains Mono",ui-monospace,Consolas,"Courier New",monospace;
+  color-scheme:light;
+}
+@media (prefers-color-scheme: dark){:root:not([data-theme="light"]){
+  --bg:#0E171E; --surface:#16232C; --surface2:#1E2F3A; --fg:#E4ECF1; --muted:#9BB0BC; --line:#2F4350;
+  --c0:#7AA2F7; --c0-soft:#1A2A4A; --c1:#FB923C; --c1-soft:#3A2416; --dma:#2DD4BF; --dma-soft:#10332F; --tim:#C79BF5; --tim-soft:#2E1F44;
+  --code-bg:#0A1319; --code-fg:#D7E3EA; --code-cmt:#7F95A3; --code-kw:#8CC7F5; --code-hl:#F3B27A;
+  --warn:#FDBA74; --warn-bg:#3A2416; --ok:#86EFAC; --ok-bg:#12301D; --bad:#F87171; color-scheme:dark}}
+:root[data-theme="dark"]{
+  --bg:#0E171E; --surface:#16232C; --surface2:#1E2F3A; --fg:#E4ECF1; --muted:#9BB0BC; --line:#2F4350;
+  --c0:#7AA2F7; --c0-soft:#1A2A4A; --c1:#FB923C; --c1-soft:#3A2416; --dma:#2DD4BF; --dma-soft:#10332F; --tim:#C79BF5; --tim-soft:#2E1F44;
+  --code-bg:#0A1319; --code-fg:#D7E3EA; --code-cmt:#7F95A3; --code-kw:#8CC7F5; --code-hl:#F3B27A;
+  --warn:#FDBA74; --warn-bg:#3A2416; --ok:#86EFAC; --ok-bg:#12301D; --bad:#F87171; color-scheme:dark}
+
+*{box-sizing:border-box}
+body{background:var(--bg);color:var(--fg);font-family:var(--font-body);font-size:16px;line-height:1.75;margin:0;
+  padding-block:0 64px;padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px))}
+.wrap{max-width:860px;margin:0 auto}
+header{padding-block:40px 8px}
+.kicker{font-family:var(--font-mono);font-size:13px;letter-spacing:.06em;color:var(--muted);text-transform:uppercase}
+h1{font-size:clamp(28px,5vw,40px);line-height:1.25;margin:8px 0 12px;text-wrap:balance;font-weight:700}
+.lead{color:var(--muted);margin:0;max-width:62ch}
+nav.toc{display:flex;flex-wrap:wrap;gap:8px;margin:24px 0 0;padding:0;list-style:none}
+nav.toc a{display:block;padding:6px 12px;border:1px solid var(--line);border-radius:6px;color:var(--fg);text-decoration:none;font-size:14px;background:var(--surface)}
+nav.toc a:hover,nav.toc a:focus-visible{border-color:var(--dma);outline:2px solid var(--dma);outline-offset:1px}
+section{margin-top:56px}
+h2{font-size:24px;line-height:1.35;margin:0 0 12px;text-wrap:balance;font-weight:700}
+h3{font-size:18px;margin:28px 0 8px;font-weight:700}
+p{margin:0 0 14px;max-width:68ch}
+ul,ol{margin:0 0 14px;padding-left:22px;max-width:68ch}
+li{margin-bottom:4px}
+code{font-family:var(--font-mono);font-size:.9em;background:var(--surface2);padding:1px 6px;border-radius:4px}
+.k0{color:var(--c0);font-weight:700} .k1{color:var(--c1);font-weight:700} .kt{color:var(--tim);font-weight:700} .kd{color:var(--dma);font-weight:700}
+.box{border:1px solid var(--line);background:var(--surface);border-radius:8px;padding:16px 18px;margin:16px 0}
+.box.warn{background:var(--warn-bg);border-color:var(--warn)} .box.ok{background:var(--ok-bg);border-color:var(--ok)}
+.box > :last-child{margin-bottom:0}
+.label{font-family:var(--font-mono);font-size:12px;letter-spacing:.06em;text-transform:uppercase;color:var(--muted);margin-bottom:6px}
+.tablewrap{overflow-x:auto;margin:14px 0}
+table{border-collapse:collapse;width:100%;font-size:15px;background:var(--surface)}
+th,td{border:1px solid var(--line);padding:8px 12px;text-align:left;vertical-align:top}
+th{background:var(--surface2);font-weight:700;white-space:nowrap}
+td.m,th.m{font-family:var(--font-mono);font-size:13.5px}
+td.n{font-variant-numeric:tabular-nums;text-align:right;white-space:nowrap}
+
+/* diagrams */
+.diag{max-width:760px;margin:18px auto}
+.diag svg{display:block;width:100%;height:auto}
+.dg .bx{fill:var(--surface);stroke:var(--line);stroke-width:1.5}
+.dg .bx.tim{stroke:var(--tim);fill:var(--tim-soft)} .dg .bx.dma{stroke:var(--dma);fill:var(--dma-soft)}
+.dg .bx.cpu{stroke:var(--c0)}
+.dg .t{font-family:var(--font-body);font-size:13px;fill:var(--fg)}
+.dg .s{font-family:var(--font-mono);font-size:11px;fill:var(--muted)}
+.dg .w{stroke:var(--muted);stroke-width:1.6;fill:none}
+.dg .wt{stroke:var(--tim);stroke-width:2;fill:none} .dg .wd{stroke:var(--dma);stroke-width:2;fill:none}
+.dg .wi{stroke:var(--c0);stroke-width:1.6;fill:none;stroke-dasharray:5 4}
+.dg .ah{fill:var(--muted)}
+.dg .axis{stroke:var(--line);stroke-width:1.5}
+.dg .pulse{stroke:var(--tim);stroke-width:2.5}
+.dg .cv0{fill:var(--c0)} .dg .cv1{fill:var(--c1)}
+.dg .tlab{font-family:var(--font-mono);font-size:11px;fill:var(--tim)}
+
+/* flow */
+.flow{list-style:none;padding:0;margin:16px 0;display:grid;gap:0;max-width:none}
+.flow li{display:grid;grid-template-columns:34px 1fr;gap:12px;margin:0;padding:0 0 14px;position:relative}
+.flow li:not(:last-child)::before{content:"";position:absolute;left:16px;top:34px;bottom:0;width:2px;background:var(--line)}
+.flow .n{width:34px;height:34px;border-radius:50%;display:grid;place-items:center;font-family:var(--font-mono);font-size:14px;font-weight:600;background:var(--surface2);border:2px solid var(--line)}
+.flow li.hw .n{border-color:var(--dma);color:var(--dma)} .flow li.isr .n{border-color:var(--c1);color:var(--c1)} .flow li.cb .n{border-color:var(--c0);color:var(--c0)}
+.flow .tx{min-width:0} .flow .tx b{display:block}
+.flow .tx span{color:var(--muted);font-size:14.5px}
+.tag{display:inline-block;font-family:var(--font-mono);font-size:11.5px;padding:0 6px;border-radius:4px;margin-left:6px;vertical-align:1px}
+.tag.hw{background:var(--dma-soft);color:var(--dma)} .tag.isr{background:var(--c1-soft);color:var(--c1)} .tag.cb{background:var(--c0-soft);color:var(--c0)}
+
+/* buffer layout figure */
+.layout{display:grid;grid-template-columns:repeat(8,minmax(0,1fr));gap:3px;margin:12px 0;font-family:var(--font-mono);font-size:11.5px}
+.layout span{border:1px solid var(--line);border-radius:4px;padding:3px 0;text-align:center;min-width:0}
+.layout .a{background:var(--c0-soft);color:var(--c0);border-color:var(--c0)} .layout .b{background:var(--c1-soft);color:var(--c1);border-color:var(--c1)}
+
+/* simulator */
+.sim{border:1px solid var(--line);background:var(--surface);border-radius:10px;padding:18px;margin:16px 0}
+.subhead{font-weight:700;margin:18px 0 6px;padding-top:14px;border-top:1px dashed var(--line)}
+.subhead:first-child{margin-top:0;padding-top:0;border-top:0}
+.ctl{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px 16px;margin:10px 0}
+.ctl label{display:block;font-size:14px;color:var(--muted)}
+.ctl label b{font-family:var(--font-mono);color:var(--fg);font-weight:600}
+.ctl select{font-size:15px;padding:6px 8px;border-radius:6px;border:1px solid var(--line);background:var(--surface);color:var(--fg);width:100%;min-height:40px}
+.ctl input[type=range]{width:100%;min-height:32px}
+.bufwrap{margin:8px 0}
+.halflab{display:flex;justify-content:space-between;font-family:var(--font-mono);font-size:12px;color:var(--muted);margin:6px 0 2px}
+.halflab b{color:var(--fg)}
+.halflab .st{font-weight:700}
+.halflab .st.proc{color:var(--c0)} .halflab .st.fill{color:var(--dma)}
+.grid{display:grid;grid-template-columns:repeat(16,minmax(0,1fr));gap:2px;padding:4px;border-radius:6px;border:2px solid transparent}
+.grid.proc{border-color:var(--c0);background:var(--c0-soft)}
+.cell{height:22px;border-radius:3px;background:var(--bg);border:1px solid var(--line);position:relative;overflow:hidden;min-width:0}
+.cell i{position:absolute;left:0;right:0;bottom:0;display:block}
+.cell.a i{background:var(--c0)} .cell.b i{background:var(--c1)}
+.cell.a{border-color:var(--c0)} .cell.b{border-color:var(--c1)}
+.cell.ptr{outline:3px solid var(--dma);outline-offset:0;z-index:1}
+.cell.ovr{border:2px solid var(--bad);background:var(--warn-bg)}
+.regs{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:8px;margin:10px 0}
+.stat{border:1px solid var(--line);border-radius:6px;padding:6px 10px;background:var(--bg);min-width:0}
+.stat .k{font-size:12px;color:var(--muted);font-family:var(--font-mono)}
+.stat .v{font-size:19px;font-weight:700;font-variant-numeric:tabular-nums;line-height:1.3;overflow-wrap:anywhere}
+.stat.bad .v{color:var(--bad)}
+.btns{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0}
+button,select,input{font-family:inherit}
+button{font-size:15px;font-weight:700;padding:9px 14px;border-radius:6px;border:2px solid var(--line);background:var(--surface);color:var(--fg);cursor:pointer;min-height:44px}
+button:focus-visible,select:focus-visible,input:focus-visible{outline:3px solid var(--fg);outline-offset:2px}
+button.tim{border-color:var(--tim);color:var(--tim)} button.tim:hover{background:var(--tim-soft)}
+button.dma{border-color:var(--dma);color:var(--dma)} button.dma:hover{background:var(--dma-soft)}
+button.plain:hover{background:var(--surface2)}
+.wave{border:1px solid var(--line);border-radius:6px;background:var(--bg);margin:8px 0}
+.wave svg{display:block;width:100%;height:auto}
+.wave .sig{stroke:var(--muted);stroke-width:1.2;fill:none;opacity:.7}
+.wave .smp{fill:var(--c0)} .wave .rec{stroke:var(--c0);stroke-width:1.6;fill:none}
+.wave .lost{stroke:var(--bad);stroke-width:2;fill:none}
+.wave .gl{stroke:var(--line);stroke-width:1}
+.wave .lab{font-family:var(--font-mono);font-size:10px;fill:var(--muted)}
+.calc{font-family:var(--font-mono);font-size:13.5px;line-height:1.65;background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:10px 12px;min-height:4.2em;white-space:pre-wrap;overflow-wrap:anywhere;margin:12px 0 0}
+.uart{font-family:var(--font-mono);font-size:13px;background:var(--code-bg);color:var(--code-fg);border-radius:6px;padding:10px 12px;white-space:pre;overflow-x:auto;margin:8px 0 0;min-height:2.6em}
+.log{font-family:var(--font-mono);font-size:12.5px;color:var(--muted);margin:8px 0 0;max-height:7.5em;overflow:auto;white-space:pre-wrap}
+
+/* code */
+pre{background:var(--code-bg);color:var(--code-fg);border-radius:8px;padding:14px 16px;overflow-x:auto;margin:0;font-family:var(--font-mono);font-size:13.5px;line-height:1.7;tab-size:2}
+pre code{background:none;padding:0;font-size:inherit;color:inherit}
+.cm{color:var(--code-cmt)} .kw{color:var(--code-kw)} .hl{color:var(--code-hl)}
+.codepair{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(0,1fr);gap:14px;margin:14px 0;align-items:start}
+@media (max-width:760px){.codepair{grid-template-columns:minmax(0,1fr)}}
+.codepair ol{margin:0;padding-left:20px;font-size:15px} .codepair li{margin-bottom:8px}
+.file{font-family:var(--font-mono);font-size:12.5px;color:var(--muted);margin:18px 0 6px}
+
+/* quiz */
+details{border:1px solid var(--line);border-radius:8px;background:var(--surface);margin:10px 0;padding:0}
+summary{cursor:pointer;padding:12px 16px;font-weight:500;list-style:none}
+summary::-webkit-details-marker{display:none}
+summary::before{content:"▸ ";color:var(--dma)} details[open] summary::before{content:"▾ "}
+summary:focus-visible{outline:3px solid var(--fg);outline-offset:-3px;border-radius:8px}
+details .ans{padding:0 16px 14px;color:var(--fg)} details .ans p{margin-bottom:8px}
+footer{margin-top:64px;padding-top:18px;border-top:1px solid var(--line);color:var(--muted);font-size:14px}
+@media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
+.nextprev{display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;margin:18px 0 0}
+.nextprev a{border:1px solid var(--line);border-radius:8px;padding:8px 14px;text-decoration:none;color:var(--c0);background:var(--surface)}
+</style>
+</head>
+<body>
+<div class="wrap">
+<header>
+  <div class="kicker">STM32 Nucleo-F103RB · ADC · 예제설명 · <a href="../03_ADC%20개념설명.html" style="color:inherit">↑ 03_ADC 개념설명</a></div>
+  <h1>타이머 트리거와 DMA로 정확한 주기 샘플링</h1>
+  <p class="lead"><code>03_ADC_Multi</code>는 여러 채널을 읽었지만 샘플 간격을 소프트웨어 대기가 정했고, CPU가 매 변환을 기다렸다. 이 예제설명은 그 두 일을 하드웨어에 넘긴다. 타이머(TIM3)가 정확히 1ms마다 변환을 시작하고, DMA가 결과를 원형 버퍼에 쌓는다. CPU는 버퍼가 반쯤 찼을 때와 다 찼을 때만 깨어나 평균을 낸다. <code>04_ADC_DMA_TimTrigger</code> 예제를 레지스터 수준까지 해석한다.</p>
+  <nav class="toc" aria-label="목차">
+    <a href="#why">1. 03에서 바뀌는 것</a><a href="#trig">2. 타이머 트리거</a><a href="#dma">3. DMA 원형 버퍼</a><a href="#sim">4. 직접 만져 보기</a><a href="#half">5. 반 버퍼 처리</a><a href="#isr">6. ISR과 콜백</a><a href="#code">7. 코드 읽기</a><a href="#lab">8. 실험</a><a href="#trouble">9. 트러블슈팅</a><a href="#quiz">10. 확인 문제</a>
+  </nav>
+</header>
+
+<section id="why">
+  <h2>1. 03에서 무엇이 바뀌는가</h2>
+  <p>03_ADC_Multi의 한 바퀴는 &lsquo;CPU가 시작 → CPU가 기다림 → CPU가 읽음&rsquo;이었다. 모든 단계에 CPU가 붙어 있었으므로 샘플 사이 간격은 HAL 대기 루프, UART 송신, <code>HAL_Delay</code>에 따라 흔들렸다. 04는 이 사슬에서 CPU를 빼낸다.</p>
+  <div class="tablewrap"><table>
+    <tr><th>단계</th><th>03_ADC_Multi</th><th>04_ADC_DMA_TimTrigger</th></tr>
+    <tr><td>변환 시작</td><td>CPU: <code>CR2.SWSTART</code></td><td><span class="kt">TIM3 TRGO</span>: 1ms마다 하드웨어가 시작 (<code>EXTSEL=100</code>)</td></tr>
+    <tr><td>변환 완료 확인</td><td>CPU: HAL 소프트웨어 대기</td><td>필요 없음</td></tr>
+    <tr><td>DR 꺼내기</td><td>CPU: <code>HAL_ADC_GetValue</code></td><td><span class="kd">DMA1 채널1</span>이 매 변환마다 복사 (<code>CR2.DMA=1</code>)</td></tr>
+    <tr><td>CPU가 깨어나는 때</td><td>항상 (변환마다)</td><td>32ms마다 한 번 (반 버퍼 HT, 전체 TC)</td></tr>
+    <tr><td>샘플 간격</td><td>소프트웨어에 좌우, 지터 있음</td><td>타이머 클럭 정밀도로 고정</td></tr>
+  </table></div>
+
+  <div class="diag">
+    <svg class="dg" viewBox="0 0 760 210" role="img" aria-label="TIM3이 TRGO로 ADC1을 시작하고, ADC1의 결과를 DMA1 채널1이 메모리 adc_buf로 옮기며, 반/전체 완료 때 DMA 인터럽트로 CPU 콜백이 불리는 흐름">
+      <defs><marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="ah" d="M0,0 L10,5 L0,10 z"/></marker></defs>
+      <rect class="bx tim" x="10" y="30" width="120" height="58" rx="6"/><text class="t" x="24" y="54">TIM3</text><text class="s" x="24" y="72">1kHz 업데이트</text>
+      <path class="wt" d="M130,59 H190" marker-end="url(#ar)"/><text class="tlab" x="138" y="50">TRGO</text>
+      <rect class="bx" x="192" y="30" width="130" height="58" rx="6"/><text class="t" x="206" y="54">ADC1 (스캔)</text><text class="s" x="206" y="72">CH0 → CH1</text>
+      <path class="w" d="M322,59 H372" marker-end="url(#ar)"/><text class="s" x="330" y="50">DR</text>
+      <rect class="bx dma" x="374" y="30" width="130" height="58" rx="6"/><text class="t" x="388" y="54">DMA1 채널1</text><text class="s" x="388" y="72">원형, 반워드</text>
+      <path class="wd" d="M504,59 H554" marker-end="url(#ar)"/>
+      <rect class="bx" x="556" y="30" width="190" height="58" rx="6"/><text class="t" x="570" y="54">adc_buf[128]</text><text class="s" x="570" y="72">SRAM, CH0/CH1 교대</text>
+      <path class="wi" d="M439,88 V150 H330" marker-end="url(#ar)"/><text class="s" x="446" y="126">HT/TC 인터럽트</text>
+      <rect class="bx cpu" x="120" y="128" width="208" height="58" rx="6"/><text class="t" x="134" y="152">CPU: 콜백</text><text class="s" x="134" y="170">반 버퍼 평균 (32ms마다)</text>
+      <path class="w" d="M651,88 V200 H230 V188" marker-end="url(#ar)"/><text class="s" x="560" y="196">처리할 절반을 읽는다</text>
+      <text class="s" x="10" y="18">CPU 없이 도는 구간 →</text>
+    </svg>
+  </div>
+  <div class="box">
+    <div class="label">03의 핵심 질문에 대한 새 답</div>
+    <p>&ldquo;각 채널의 결과가 DR에 들어온 뒤, 다음 결과가 덮어쓰기 전에 누가 꺼내 가는가?&rdquo; — 03에서는 CPU였고, 04에서는 <b>DMA</b>이다. DMA는 EOC 플래그와 상관없이 변환이 하나 끝날 때마다(DR이 갱신될 때마다) ADC의 요청을 받아 움직이므로, 시퀀스 중간 값도 놓치지 않는다.</p>
+  </div>
+</section>
+
+<section id="trig">
+  <h2>2. 타이머 트리거: 언제 변환할지를 하드웨어가 정한다</h2>
+  <h3>TIM3을 1kHz로 맞추기</h3>
+  <p>APB1 = 32 MHz이고 APB1 분주비가 1이 아니므로 TIM3의 클럭은 ×2 = <b>64 MHz</b>이다. <code>06_Timers_RTC/01_TIM_TimeBase</code>와 같은 설정을 쓴다.</p>
+  <div class="box">
+    <p style="margin:0 0 6px"><code>f_update = 64 MHz / ((PSC + 1) × (ARR + 1)) = 64 MHz / (64 × 1000) = 1 kHz</code></p>
+    <p style="margin:0">PSC = 63, ARR = 999. 업데이트 이벤트가 정확히 1 ms마다 생긴다.</p>
+  </div>
+  <h3>트리거 체인</h3>
+  <ol class="flow">
+    <li class="hw"><div class="n">1</div><div class="tx"><b>TIM3 업데이트 이벤트 → TRGO<span class="tag hw">HW</span></b><span><code>TIM3_CR2.MMS = 010</code>(Update): 카운터가 ARR에서 0으로 넘어갈 때마다 TRGO에 펄스를 낸다. CubeMX의 <code>MasterOutputTrigger = TIM_TRGO_UPDATE</code>.</span></div></li>
+    <li class="hw"><div class="n">2</div><div class="tx"><b>TRGO → ADC1 외부 트리거<span class="tag hw">HW</span></b><span><code>ADC1_CR2.EXTSEL = 100</code>(TIM3_TRGO), <code>EXTTRIG = 1</code>. 03의 <code>EXTSEL = 111</code>(SWSTART) 대신 타이머 신호로 시작한다.</span></div></li>
+    <li class="hw"><div class="n">3</div><div class="tx"><b>시퀀스 1회 변환<span class="tag hw">HW</span></b><span><code>CR1.SCAN = 1</code>, <code>DISCEN = 0</code>, <code>CR2.CONT = 0</code>: 트리거 한 번에 랭크 1(CH0), 랭크 2(CH1)를 연달아 변환하고 다음 트리거까지 쉰다.</span></div></li>
+  </ol>
+  <p>TIM3 인터럽트는 쓰지 않는다. <code>HAL_TIM_Base_Start()</code>는 <code>TIM3_CR1.CEN</code>만 켜며, TRGO 신호는 인터럽트 없이 하드웨어 배선으로 ADC에 전달된다.</p>
+
+  <h3>시간축으로 보기</h3>
+  <div class="diag">
+    <svg class="dg" viewBox="0 0 760 150" role="img" aria-label="1밀리초마다 TRGO 펄스가 있고 각 펄스 직후 CH0과 CH1 변환이 약 6.4마이크로초씩 이어지는 타이밍도. 변환 폭은 과장해 그렸다">
+      <line class="axis" x1="20" y1="110" x2="740" y2="110"/>
+      <text class="s" x="20" y="132">0</text><text class="s" x="240" y="132">1 ms</text><text class="s" x="460" y="132">2 ms</text><text class="s" x="680" y="132">3 ms</text>
+      <line class="pulse" x1="240" y1="110" x2="240" y2="40"/><line class="pulse" x1="460" y1="110" x2="460" y2="40"/><line class="pulse" x1="680" y1="110" x2="680" y2="40"/>
+      <text class="tlab" x="246" y="36">TRGO</text><text class="tlab" x="466" y="36">TRGO</text><text class="tlab" x="686" y="36">TRGO</text>
+      <rect class="cv0" x="242" y="76" width="18" height="26" rx="2"/><rect class="cv1" x="261" y="76" width="18" height="26" rx="2"/>
+      <rect class="cv0" x="462" y="76" width="18" height="26" rx="2"/><rect class="cv1" x="481" y="76" width="18" height="26" rx="2"/>
+      <rect class="cv0" x="682" y="76" width="18" height="26" rx="2"/><rect class="cv1" x="701" y="76" width="18" height="26" rx="2"/>
+      <text class="s" x="290" y="92">CH0, CH1 각 68 ADC 클럭 ≈ 6.4 µs (폭 과장)</text>
+      <text class="s" x="290" y="60">나머지 약 987 µs 동안 ADC는 쉰다</text>
+    </svg>
+  </div>
+  <p>두 채널은 같은 트리거에서 약 6.4 µs 차이로 변환된다. 그래서 매 주기 두 채널의 &lsquo;스냅샷&rsquo;을 얻는다. 채널당 샘플링 주파수는 1 kHz이고, 나이퀴스트 주파수는 그 절반인 500 Hz이다.</p>
+
+  <h3>스캔 모드와 불연속 모드: 트리거 한 번에 몇 채널을 변환하나</h3>
+  <p>ADC의 규칙 그룹(regular group)은 SQR 레지스터에 "변환할 채널의 순서"를 적어 둔다. 이 예제는 CH0(PA0), CH1(PA1) 두 개이고 순서의 길이는 <code>SQR1.L[3:0]</code>이 정한다. 스캔 모드(<code>CR1.SCAN = 1</code>)는 이 순서를 끝까지 이어서 변환한다. <b>불연속 모드(discontinuous mode)</b>는 이 순서를 한 번에 다 변환하지 않고, 트리거 한 번에 <b>n개씩</b> 끊어서 변환한다.</p>
+  <ul>
+    <li><code>CR1.DISCEN = 1</code>로 켜고, n은 <code>CR1.DISCNUM[2:0]</code>이 정한다. 000이면 1채널, 001이면 2채널, … 111이면 8채널이다(n ≤ 8).</li>
+    <li>외부 트리거가 올 때마다 SQR에 적힌 변환 중 <b>다음 n개</b>를 변환한다. 변환이 하나 끝날 때마다 EOC 사건이 생긴다.</li>
+    <li>순서의 끝까지 다 변환하면 다음 트리거는 처음부터 다시 시작한다. 중간에 쉬었다가 이어 가거나 되감는 일은 없다("no rollover").</li>
+  </ul>
+  <p>RM0008의 예: n = 3, 순서가 0, 1, 2, 3, 6, 7, 9, 10일 때, 첫 트리거는 0·1·2, 둘째는 3·6·7, 셋째는 9·10, 넷째는 다시 0·1·2를 변환한다(RM0008 11.3.10, <a href="../../../Docs/RM0008_Reference_manual.pdf#page=222">p.222~223</a>).</p>
+  <p>이 예제의 순서는 CH0, CH1 두 개뿐이므로 n = 1이면 아래처럼 된다.</p>
+  <div class="tablewrap"><table>
+    <tr><th>항목</th><th>스캔, DISCEN = 0 (이 예제)</th><th>스캔 + 불연속 n = 1</th></tr>
+    <tr><td>설정</td><td><code>SCAN = 1</code>, <code>DISCEN = 0</code></td><td><code>SCAN = 1</code>, <code>DISCEN = 1</code>, <code>DISCNUM = 000</code>(HAL: <code>DiscontinuousConvMode = ENABLE</code>, <code>NbrOfDiscConversion = 1</code>)</td></tr>
+    <tr><td>트리거 한 번에</td><td>CH0, CH1을 이어서 변환(약 6.4 µs 간격)</td><td>한 채널만 변환. 1번째 트리거는 CH0, 2번째는 CH1, 3번째는 다시 CH0 …</td></tr>
+    <tr><td>채널당 샘플링</td><td>1 kHz</td><td>500 Hz (채널마다 2 ms에 한 번)</td></tr>
+    <tr><td>두 채널의 측정 시점 차이</td><td>약 6.4 µs (거의 동시, 스냅샷)</td><td>1 ms</td></tr>
+    <tr><td>버퍼 128칸이 한 바퀴 도는 시간</td><td>64 ms (HT, TC 각 약 15.6회/초)</td><td>128 ms (HT, TC 각 약 7.8회/초)</td></tr>
+  </table></div>
+  <p>버퍼 배치(CH0, CH1이 번갈아 쌓임)는 두 모드가 같다. 달라지는 것은 변환이 일어나는 시점과, 칸이 차는 속도이다. 03_ADC_Multi도 불연속 모드를 쓰지만 시작을 소프트웨어(SWSTART)로 하고 랭크 하나씩 폴링한다. 이 예제의 불연속 모드는 같은 방식에서 시작 신호만 타이머 트리거로 바꾼 것이다.</p>
+  <div class="box warn">
+    <div class="label">불연속 모드를 켜면?</div>
+    <p>DMA는 불연속 모드에서도 정상 동작한다. 다만 <code>DISCEN = 1</code>, n = 1이면 트리거마다 1채널만 변환되어 CH0, CH1이 번갈아 가며 1 ms 간격으로 측정된다. 채널당 샘플링은 500 Hz로 떨어지고 두 채널의 측정 시점이 1 ms 벌어진다. 이 예제는 스냅샷을 원하므로 불연속 모드를 끈다. 시뮬레이터에서 두 모드를 비교할 수 있다.</p>
+  </div>
+</section>
+
+<section id="dma">
+  <h2>3. DMA 원형 버퍼</h2>
+  <p>DMA(Direct Memory Access)는 CPU 대신 주변장치와 메모리 사이에서 데이터를 옮기는 하드웨어이다. F103의 ADC1 요청은 <b>DMA1 채널1</b>에 고정 연결되어 있다.</p>
+  <div class="tablewrap"><table>
+    <tr><th>레지스터·비트</th><th>값</th><th>의미</th></tr>
+    <tr><td class="m">DMA1_CPAR1</td><td class="m">&amp;ADC1-&gt;DR</td><td>읽어 올 곳 (주변장치 주소, 고정)</td></tr>
+    <tr><td class="m">DMA1_CMAR1</td><td class="m">adc_buf</td><td>쓸 곳 (메모리 시작 주소)</td></tr>
+    <tr><td class="m">DMA1_CNDTR1</td><td class="m">128</td><td>남은 전송 수. 한 번 옮길 때마다 1씩 줄고, 원형 모드면 0에서 128로 다시 채워진다</td></tr>
+    <tr><td class="m">CCR.DIR = 0</td><td>주변장치 → 메모리</td><td><code>DMA_PERIPH_TO_MEMORY</code></td></tr>
+    <tr><td class="m">CCR.PINC = 0, MINC = 1</td><td>주변장치 주소 고정, 메모리 주소 증가</td><td>DR 한 곳에서 읽어 배열에 차례로 쓴다</td></tr>
+    <tr><td class="m">CCR.PSIZE = MSIZE = 01</td><td>16비트(반워드)</td><td>12비트 결과를 <code>uint16_t</code>에 담는다</td></tr>
+    <tr><td class="m">CCR.CIRC = 1</td><td>원형 모드</td><td>끝에 닿으면 처음으로 돌아가 멈추지 않는다</td></tr>
+    <tr><td class="m">CCR.PL = 01</td><td>Medium</td><td>다른 DMA 채널과의 우선순위</td></tr>
+    <tr><td class="m">CCR.HTIE, TCIE, TEIE = 1</td><td>반 완료, 전체 완료, 오류 인터럽트</td><td><code>HAL_ADC_Start_DMA()</code>가 켠다</td></tr>
+  </table></div>
+
+  <h3>버퍼 배치: 채널이 교대로 쌓인다</h3>
+  <p>스캔 순서대로 CH0, CH1이 번갈아 저장된다(인터리브). <code>BUF_LEN = N_CH × N_SCAN × 2 = 2 × 32 × 2 = 128</code>이다.</p>
+  <div class="layout" aria-label="adc_buf 배치: 짝수 인덱스는 CH0, 홀수 인덱스는 CH1">
+    <span class="a">[0] CH0</span><span class="b">[1] CH1</span><span class="a">[2] CH0</span><span class="b">[3] CH1</span><span class="a">[4] CH0</span><span class="b">[5] CH1</span><span>…</span><span class="b">[63] CH1</span>
+    <span class="a">[64] CH0</span><span class="b">[65] CH1</span><span class="a">[66] CH0</span><span class="b">[67] CH1</span><span class="a">[68] CH0</span><span class="b">[69] CH1</span><span>…</span><span class="b">[127] CH1</span>
+  </div>
+  <div class="box">
+    <div class="label">인덱스 공식</div>
+    <p style="margin:0 0 6px">스캔 번호 <code>i</code>, 채널 번호 <code>c</code>의 값: <code>p[i × N_CH + c]</code> (<code>p</code>는 절반 버퍼의 시작)</p>
+    <p style="margin:0">앞 절반 <code>adc_buf[0..63]</code> = 스캔 32번, 뒤 절반 <code>adc_buf[64..127]</code> = 스캔 32번. 한 절반을 채우는 데 32 ms, 한 바퀴는 64 ms이다.</p>
+  </div>
+  <p>순서가 맞으려면 <b>버퍼 길이가 채널 수의 배수</b>여야 하고, DMA와 ADC가 랭크 1에서 함께 시작해야 한다. 하드웨어는 &lsquo;지금 몇 번째 랭크인지&rsquo; 알려 주지 않으므로(03 예제설명 3절), 한 번 어긋나면 이후 값의 채널 이름표가 모두 틀린다.</p>
+</section>
+
+<section id="sim">
+  <h2>4. 직접 만져 보기</h2>
+  <p>아래 시뮬레이터는 1 ms 단위로 TRGO를 발생시켜 <code>adc_buf[128]</code>이 채워지는 모습을 보여 준다. 칸의 막대 높이가 변환 값이고, 청록 테두리가 DMA가 다음에 쓸 위치(CNDTR)이다.</p>
+  <ol>
+    <li><b>재생</b>을 눌러 앞 절반이 차면 HT, 뒤 절반이 차면 TC가 생기고, 그때마다 CPU가 <b>방금 찬 절반</b>을 처리하는 것을 본다.</li>
+    <li><b>1초 진행</b>을 눌러 UART 출력의 <code>half</code>, <code>full</code> 횟수가 15 또는 16인지 확인한다.</li>
+    <li>콜백 처리 시간을 <b>40 ms</b>로 바꾸고 재생한다. 처리가 끝나기 전에 DMA가 그 절반을 다시 덮어쓰는 칸이 빨갛게 표시된다.</li>
+    <li>A0에 사인파를 넣고 주파수를 바꿔 본다. 600 Hz는 1 kHz 샘플링의 나이퀴스트(500 Hz)를 넘어 400 Hz처럼 보인다.</li>
+    <li>모드를 <b>불연속</b>으로 바꾸면 버퍼 배치는 같지만 채우는 데 두 배가 걸린다.</li>
+  </ol>
+
+  <div class="sim" id="simbox">
+    <div class="subhead">입력과 설정</div>
+    <div class="ctl">
+      <div><label for="rA0"><span class="k0">A0</span> 직류 성분 = <b id="lA0"></b></label><input id="rA0" type="range" min="0" max="3300" step="10" value="1650"></div>
+      <div><label for="rAmp"><span class="k0">A0</span> 사인 진폭 = <b id="lAmp"></b></label><input id="rAmp" type="range" min="0" max="1600" step="10" value="1000"></div>
+      <div><label for="selF"><span class="k0">A0</span> 사인 주파수</label>
+        <select id="selF"><option value="5">5 Hz</option><option value="20" selected>20 Hz</option><option value="100">100 Hz</option><option value="300">300 Hz</option><option value="600">600 Hz (나이퀴스트 초과)</option></select></div>
+      <div><label for="rA1"><span class="k1">A1</span> 직류 = <b id="lA1"></b></label><input id="rA1" type="range" min="0" max="3300" step="10" value="800"></div>
+      <div><label for="selProc">콜백 처리 시간</label>
+        <select id="selProc"><option value="0.05" selected>약 0.05 ms (이 예제 수준)</option><option value="10">10 ms</option><option value="40">40 ms (32 ms 예산 초과)</option></select></div>
+      <div><label for="selMode">변환 모드</label>
+        <select id="selMode"><option value="scan" selected>스캔, DISCEN=0 (이 예제)</option><option value="disc">스캔 + 불연속 n=1</option></select></div>
+      <div><label for="selSpeed">재생 속도</label>
+        <select id="selSpeed"><option value="8">느리게 (8 트리거/초)</option><option value="40" selected>보통 (40 트리거/초)</option><option value="250">빠르게 (250 트리거/초)</option></select></div>
+    </div>
+
+    <div class="subhead">adc_buf[128] (CH0=파랑, CH1=주황, 막대 = 값)</div>
+    <div class="bufwrap">
+      <div class="halflab"><span><b>앞 절반</b> adc_buf[0..63]</span><span class="st" id="st0"></span></div>
+      <div class="grid" id="g0"></div>
+      <div class="halflab"><span><b>뒤 절반</b> adc_buf[64..127]</span><span class="st" id="st1"></span></div>
+      <div class="grid" id="g1"></div>
+    </div>
+    <div class="regs">
+      <div class="stat"><div class="k">시간 t</div><div class="v" id="vT">0 ms</div></div>
+      <div class="stat"><div class="k">TRGO 횟수</div><div class="v" id="vTrig">0</div></div>
+      <div class="stat"><div class="k">DMA1_CNDTR1</div><div class="v" id="vCnd">128</div></div>
+      <div class="stat"><div class="k">HT / TC</div><div class="v" id="vHT">0 / 0</div></div>
+      <div class="stat"><div class="k">avg_ch[0] / [1]</div><div class="v" id="vAvg">– / –</div></div>
+      <div class="stat" id="sOvr"><div class="k">덮어쓴 칸 / 놓친 콜백</div><div class="v" id="vOvr">0 / 0</div></div>
+    </div>
+    <div class="btns">
+      <button class="tim" id="bPlay" type="button">▶ 재생</button>
+      <button class="tim" id="bStep" type="button">TRGO 1회</button>
+      <button class="dma" id="bNext" type="button">다음 HT/TC까지</button>
+      <button class="plain" id="bSec" type="button">1초 진행</button>
+      <button class="plain" id="bReset" type="button">초기화</button>
+    </div>
+
+    <div class="subhead">CH0 파형: 실제 입력(회색), 샘플(파랑 점), 덮어쓰인 샘플(빨간 ×)</div>
+    <div class="wave"><svg id="wave" viewBox="0 0 640 140" role="img" aria-label="최근 128 ms 동안 CH0 실제 입력, 샘플 점, 덮어쓰인 샘플의 빨간 X 표시"></svg></div>
+    <p class="note">빨간 ×는 콜백이 그 절반을 처리하는 동안 DMA가 같은 칸에 새 값을 써서 사라진 옛 샘플이다. 사라진 샘플은 새로 쓴 값보다 버퍼 한 바퀴(64 ms) 앞선 시각에 있으므로, 파형 창을 128 ms로 두었다. 이 그림은 CH0만 보여 준다(위의 "덮어쓴 칸" 수에는 CH1도 들어 있다).</p>
+
+    <div class="calc" id="calc" aria-live="polite">재생 또는 TRGO 1회를 눌러 시작한다.</div>
+    <div class="label" style="margin-top:12px">UART 출력 (1초마다, 115200 8N1)</div>
+    <div class="uart" id="uart"></div>
+    <div class="log" id="log" aria-hidden="true"></div>
+  </div>
+  <p style="font-size:14.5px;color:var(--muted)">시뮬레이터 모델: 변환 값 = round(V / 3300 × 4095)에 ±2 LSB 잡음을 더한다. 첫 TRGO는 t = 1 ms이다. 콜백은 이벤트 시점의 절반 내용으로 평균을 내고, 처리 시간 동안 DMA가 같은 절반에 쓰면 &lsquo;덮어쓴 칸&rsquo;으로 센다. 콜백은 하나씩 차례로 실행되며, 같은 플래그(HTIF1 또는 TCIF1)가 이미 대기 중일 때 생긴 이벤트는 &lsquo;놓친 콜백&rsquo;으로 센다. 펌웨어의 1초 출력은 <code>HAL_Delay(1000)</code> + 송신 시간이라 실제로는 1초보다 조금 길다.</p>
+</section>
+
+<section id="half">
+  <h2>5. 반 버퍼 처리: 한쪽을 읽는 동안 다른 쪽이 찬다</h2>
+  <p>원형 DMA는 멈추지 않는다. CPU가 버퍼를 읽는 순간에도 DMA는 계속 쓴다. 그래서 버퍼를 두 절반으로 나누고 역할을 교대한다. 이것을 <b>핑퐁(더블) 버퍼링</b>이라 한다.</p>
+  <div class="tablewrap"><table>
+    <tr><th>이벤트</th><th>시점</th><th>DMA가 쓰는 곳</th><th>CPU가 처리하는 곳</th></tr>
+    <tr><td><b>HT</b> (Half Transfer)</td><td class="m">CNDTR: 128 → 64</td><td>뒤 절반 [64..127]</td><td>앞 절반 [0..63]</td></tr>
+    <tr><td><b>TC</b> (Transfer Complete)</td><td class="m">CNDTR: 1 → 0 → 128</td><td>앞 절반 [0..63]</td><td>뒤 절반 [64..127]</td></tr>
+  </table></div>
+  <div class="box">
+    <div class="label">처리 시간 예산</div>
+    <p style="margin:0 0 6px">한 절반이 다시 덮어써지기 시작할 때까지 <b>32 ms</b>(스캔 32번 × 1 ms)가 남는다. 콜백은 이 안에 그 절반을 다 읽어야 한다.</p>
+    <p style="margin:0">이 예제의 <code>process_half()</code>는 덧셈 64번과 나눗셈 2번뿐이라 수 µs면 끝난다. 여유가 매우 크다. 샘플링을 10 kHz로 올리면 예산은 3.2 ms로 줄어든다.</p>
+  </div>
+  <p><b>콜백 횟수 계산.</b> 버퍼 한 바퀴(128칸)는 1 kHz에서 64 ms이다. HT와 TC는 한 바퀴에 한 번씩이므로 각각 1000 / 64 ≈ <b>15.6회/초</b>, 둘을 합쳐 31.25회/초이다. 1초 창에 들어오는 횟수는 15 또는 16이 번갈아 나온다.</p>
+</section>
+
+<section id="isr">
+  <h2>6. ISR과 콜백</h2>
+  <p>03_ADC_Multi에는 ADC 관련 ISR이 없었다. 04에서는 DMA 인터럽트 하나가 생긴다. 진짜 ISR과 HAL 콜백의 역할을 구분해 둔다.</p>
+  <ol class="flow">
+    <li class="hw"><div class="n">1</div><div class="tx"><b>DMA1이 HTIF1 또는 TCIF1을 세운다<span class="tag hw">HW</span></b><span><code>DMA1_ISR</code>의 플래그가 서고, <code>CCR.HTIE/TCIE = 1</code>이므로 NVIC에 <code>DMA1_Channel1_IRQn</code>(우선순위 1)을 요청한다.</span></div></li>
+    <li class="isr"><div class="n">2</div><div class="tx"><b><code>DMA1_Channel1_IRQHandler()</code> — 진짜 ISR<span class="tag isr">ISR</span></b><span><code>stm32f1xx_it.c</code>. 벡터 테이블에서 바로 불리는 함수이며 <code>HAL_DMA_IRQHandler(&amp;hdma_adc1)</code>만 호출한다.</span></div></li>
+    <li class="isr"><div class="n">3</div><div class="tx"><b><code>HAL_DMA_IRQHandler()</code><span class="tag isr">ISR 문맥</span></b><span><code>DMA1_ISR</code>을 읽어 HT인지 TC인지 판단하고 <code>DMA1_IFCR</code>로 플래그를 지운다. 원형 모드이므로 인터럽트는 끄지 않는다. 이어서 <code>ADC_DMAHalfConvCplt</code> 또는 <code>ADC_DMAConvCplt</code>를 부른다.</span></div></li>
+    <li class="cb"><div class="n">4</div><div class="tx"><b><code>HAL_ADC_ConvHalfCpltCallback()</code> / <code>HAL_ADC_ConvCpltCallback()</code> — HAL 콜백<span class="tag cb">main.c</span></b><span>사용자가 정의한 함수이다. ISR이 아니지만 <b>ISR 문맥에서 실행</b>되므로 짧게 끝내야 한다. 여기서 <code>process_half()</code>로 평균을 내고 이벤트 수를 센다.</span></div></li>
+  </ol>
+  <div class="box warn">
+    <div class="label">콜백과 main이 공유하는 변수</div>
+    <p><code>avg_ch[]</code>, <code>half_events</code>, <code>full_events</code>는 콜백(ISR 문맥)이 쓰고 main이 읽으므로 <code>volatile</code>이다. 32비트 정렬 변수 하나를 읽는 것은 Cortex-M3에서 원자적이다.</p>
+    <p>다만 main이 <code>avg_ch[0]</code>을 읽은 직후 콜백이 끼어들면 <code>avg_ch[1]</code>은 다음 절반의 값일 수 있다. 두 값이 같은 절반에서 왔다는 보장이 필요하면 읽는 동안 <code>__disable_irq()</code>/<code>__enable_irq()</code>로 감싸 복사한다. 이 예제처럼 천천히 변하는 값을 1초마다 보여 줄 때는 영향이 거의 없다.</p>
+  </div>
+</section>
+
+<section id="code">
+  <h2>7. 코드 읽기</h2>
+  <p>계층은 <b>HAL</b>(+ TIM, DMA)이다. 사용자 코드는 모두 <code>/* USER CODE BEGIN ... */</code> 영역 안에 있다. 오른쪽은 각 줄이 다루는 레지스터·비트이다.</p>
+
+  <div class="file">Core/Src/main.c — MX_ADC1_Init() / MX_TIM3_Init() (CubeMX 생성, 발췌)</div>
+  <div class="codepair">
+<pre><code>hadc1.Init.ScanConvMode          = ADC_SCAN_ENABLE;
+hadc1.Init.ContinuousConvMode    = DISABLE;
+hadc1.Init.DiscontinuousConvMode = DISABLE;
+hadc1.Init.<span class="hl">ExternalTrigConv</span> = ADC_EXTERNALTRIGCONV_T3_TRGO;
+hadc1.Init.NbrOfConversion       = 2;
+<span class="cm">/* CH0 → RANK_1, CH1 → RANK_2, 55.5 cyc */</span>
+
+htim3.Init.Prescaler = 63;
+htim3.Init.Period    = 999;
+sMasterConfig.<span class="hl">MasterOutputTrigger</span> = TIM_TRGO_UPDATE;</code></pre>
+    <ol>
+      <li><code>ADC1_CR1.SCAN = 1</code></li>
+      <li><code>CR2.CONT = 0</code> — 트리거마다 시퀀스 1회</li>
+      <li><code>CR1.DISCEN = 0</code> — 스냅샷</li>
+      <li><code>CR2.EXTSEL = 100</code> (TIM3_TRGO)</li>
+      <li><code>SQR1.L = 1</code>, <code>SQR3 = {0, 1}</code>, <code>SMPR2</code></li>
+      <li><code>TIM3_PSC = 63</code>, <code>TIM3_ARR = 999</code> → 1 kHz</li>
+      <li><code>TIM3_CR2.MMS = 010</code> (업데이트 → TRGO)</li>
+    </ol>
+  </div>
+
+  <div class="file">Core/Src/main.c — USER CODE BEGIN PD / PV</div>
+  <div class="codepair">
+<pre><code><span class="kw">#define</span> N_CH     2
+<span class="kw">#define</span> N_SCAN   32
+<span class="kw">#define</span> BUF_LEN  (N_CH * N_SCAN * 2)   <span class="cm">/* 128 */</span>
+
+<span class="kw">static</span> uint16_t adc_buf[BUF_LEN];
+<span class="kw">static volatile</span> uint32_t avg_ch[N_CH];
+<span class="kw">static volatile</span> uint32_t half_events, full_events;</code></pre>
+    <ol>
+      <li>절반 버퍼당 스캔 32번 = 32 ms</li>
+      <li><code>adc_buf</code>는 <b>전역(static)</b>이어야 한다. 지역 변수(스택)로 두면 함수가 끝난 뒤에도 DMA가 그 주소에 계속 쓴다.</li>
+      <li>DMA가 쓰는 <code>adc_buf</code>에는 <code>volatile</code>을 붙이지 않았다. 콜백이 HT/TC 이후에만 읽으므로 컴파일러 최적화와 충돌하지 않는다.</li>
+    </ol>
+  </div>
+
+  <div class="file">Core/Src/main.c — USER CODE BEGIN 2 (시작 순서)</div>
+  <div class="codepair">
+<pre><code><span class="kw">HAL_ADCEx_Calibration_Start</span>(&amp;hadc1);
+<span class="kw">HAL_ADC_Start_DMA</span>(&amp;hadc1, (uint32_t *)adc_buf, BUF_LEN);
+<span class="kw">HAL_TIM_Base_Start</span>(&amp;htim3);</code></pre>
+    <ol>
+      <li><code>CR2.RSTCAL</code> → <code>CR2.CAL</code>: 교정. 변환을 시작하기 전에 한다.</li>
+      <li><code>CR2.DMA = 1</code>, <code>ADON = 1</code>, DMA 채널 설정(<code>CPAR</code>, <code>CMAR</code>, <code>CNDTR = 128</code>, <code>HTIE/TCIE/TEIE</code>), <code>CR2.EXTTRIG = 1</code>. 이 시점엔 아직 트리거가 없다.</li>
+      <li><code>TIM3_CR1.CEN = 1</code>. 1 ms 뒤 첫 TRGO가 나온다. ADC와 DMA를 <b>먼저</b> 준비해 두어야 첫 트리거부터 받는다.</li>
+    </ol>
+  </div>
+
+  <div class="file">Core/Src/main.c — USER CODE BEGIN 0 / 4 (콜백)</div>
+  <div class="codepair">
+<pre><code><span class="kw">static void</span> process_half(<span class="kw">const</span> uint16_t *p)
+{
+  uint32_t sum[N_CH] = {0};
+  <span class="kw">for</span> (i = 0; i &lt; N_SCAN; i++)
+    <span class="kw">for</span> (c = 0; c &lt; N_CH; c++)
+      sum[c] += <span class="hl">p[i * N_CH + c]</span>;
+  <span class="kw">for</span> (c = 0; c &lt; N_CH; c++)
+    avg_ch[c] = sum[c] / N_SCAN;
+}
+<span class="kw">void</span> <span class="kw">HAL_ADC_ConvHalfCpltCallback</span>(ADC_HandleTypeDef *hadc)
+{ <span class="kw">if</span> (hadc-&gt;Instance == ADC1) { process_half(&amp;adc_buf[0]); half_events++; } }
+<span class="kw">void</span> <span class="kw">HAL_ADC_ConvCpltCallback</span>(ADC_HandleTypeDef *hadc)
+{ <span class="kw">if</span> (hadc-&gt;Instance == ADC1) { process_half(&amp;adc_buf[BUF_LEN/2]); full_events++; } }</code></pre>
+    <ol>
+      <li>절반 버퍼(스캔 32번)의 채널별 평균. 인터리브 공식 <code>p[i × N_CH + c]</code></li>
+      <li>HT: 앞 절반 <code>[0..63]</code>을 처리 (DMA는 뒤 절반에 쓰는 중)</li>
+      <li>TC: 뒤 절반 <code>[64..127]</code>을 처리 (DMA는 앞 절반으로 돌아감)</li>
+      <li><code>hadc-&gt;Instance</code> 검사: ADC가 여럿일 때 같은 콜백을 공유하므로 넣는 습관</li>
+    </ol>
+  </div>
+
+  <div class="file">Core/Src/main.c — USER CODE BEGIN 3 (main 루프)</div>
+  <div class="codepair">
+<pre><code>HAL_Delay(1000);
+uint32_t h = half_events, f = full_events;
+snprintf(msg, ..., <span class="hl">"CH0=%4lu CH1=%4lu  (half %lu/s, full %lu/s)\r\n"</span>,
+         avg_ch[0], avg_ch[1], h - last_h, f - last_f);
+last_h = h; last_f = f;
+<span class="kw">HAL_UART_Transmit</span>(&amp;huart2, msg, n, 100);</code></pre>
+    <ol>
+      <li>main은 1초마다 결과를 출력만 한다. 샘플링 주기와 무관하다.</li>
+      <li>이벤트 카운터의 차이 = 지난 1초 동안의 콜백 횟수 (기대값 15 또는 16)</li>
+      <li>UART 송신이 블로킹이어도 샘플링은 하드웨어가 계속하므로 영향이 없다. 03과 가장 크게 달라진 점이다.</li>
+    </ol>
+  </div>
+</section>
+
+<section id="lab">
+  <h2>8. 실험</h2>
+  <p><b>배선</b>: PA0(A0), PA1(A1)에 가변저항(양 끝 3V3, GND) 또는 0~3.3 V 신호를 연결한다. 터미널은 115200 8N1이다.</p>
+  <h3>실험 A. 기본 출력 확인</h3>
+  <pre><code>CH0=2048 CH1= 993  (half 16/s, full 15/s)
+CH0=2049 CH1= 993  (half 15/s, full 16/s)</code></pre>
+  <p>half와 full이 15, 16을 오가는지 확인한다. 0이면 트리거 체인(9절)부터 점검한다.</p>
+
+  <h3>실험 B. 콜백 시점을 핀으로 본다</h3>
+  <p>두 콜백 안에 <code>HAL_GPIO_TogglePin(LD2_GPIO_Port, LD2_Pin);</code>을 넣고 PA5(D13)를 AD2 오실로스코프로 본다. 32 ms마다 토글되므로 주기 64 ms(약 15.6 Hz)의 구형파가 나와야 한다. 03처럼 소프트웨어가 시점을 정할 때와 달리 주기가 흔들리지 않는다.</p>
+
+  <h3>실험 C. 샘플링 주파수를 바꾼다</h3>
+  <p><code>htim3.Init.Period</code>를 999에서 99로 바꾼다(CubeMX에서 ARR 변경). 10 kHz가 되므로 half/full이 각각 약 156회/초로 늘어나야 한다. 처리 예산은 3.2 ms로 줄어든다.</p>
+
+  <h3>실험 D. 콜백을 일부러 느리게 한다</h3>
+  <p><code>process_half()</code> 끝에 빈 루프를 넣어 처리 시간이 32 ms를 넘게 한다(실험 B의 핀 토글이나 DWT로 실제 시간을 확인한다). 콜백이 끝나기 전에 같은 절반이 다시 덮어써지고, 다음 인터럽트도 늦게 처리된다. 시뮬레이터의 &lsquo;40 ms&rsquo; 설정과 비교한다.</p>
+
+  <h3>실험 E. 불연속 모드를 켠다</h3>
+  <p><code>DiscontinuousConvMode = ENABLE</code>, <code>NbrOfDiscConversion = 1</code>로 바꾼다. 트리거마다 1채널만 변환되므로 버퍼가 두 배로 천천히 차서 half/full이 각각 약 7.8회/초가 된다. 버퍼 배치(CH0, CH1 교대)는 그대로이다.</p>
+
+  <h3>실험 F. 03처럼 4채널 + VDDA 보정으로 확장한다</h3>
+  <p>PA4(CH4)를 랭크 3, Vrefint(CH17, 239.5 사이클)를 랭크 4로 추가하고 <code>NbrOfConversion = 4</code>, <code>N_CH = 4</code>로 바꾼다. 출력 문자열에 CH4와 VDDA(= 1200 × 4095 / avg_ch[3])를 더한다. 시퀀스가 길어져도 1 ms 안에 충분히 끝나는지 계산해 본다(3 × 68 + 252 = 456 ADC 클럭 ≈ 42.8 µs).</p>
+</section>
+
+<section id="trouble">
+  <h2>9. 트러블슈팅</h2>
+  <div class="tablewrap"><table>
+    <tr><th>증상</th><th>원인</th><th>조치</th></tr>
+    <tr><td>half/full이 0이고 값도 0</td><td>트리거가 오지 않는다: TIM3 미시작, <code>MMS</code>가 TRGO 업데이트가 아님, <code>EXTSEL</code>이 다른 소스</td><td><code>HAL_TIM_Base_Start</code> 호출, <code>MasterOutputTrigger = TIM_TRGO_UPDATE</code>, <code>ExternalTrigConv = ..._T3_TRGO</code> 확인</td></tr>
+    <tr><td>값은 변하지만 half/full이 0</td><td>DMA 인터럽트가 NVIC에서 꺼져 있다</td><td><code>MX_DMA_Init()</code>의 <code>HAL_NVIC_EnableIRQ(DMA1_Channel1_IRQn)</code> 확인</td></tr>
+    <tr><td>DMA가 전혀 동작하지 않는다</td><td><code>MX_DMA_Init()</code>이 <code>MX_ADC1_Init()</code>보다 뒤에 호출됐다 (CubeMX 생성 순서 문제로 알려진 사례)</td><td>DMA 초기화를 ADC 초기화보다 먼저 호출한다. 이 예제는 올바른 순서이다.</td></tr>
+    <tr><td>CH0, CH1 값이 뒤바뀌거나 섞인다</td><td>버퍼 길이가 채널 수의 배수가 아니거나, DMA를 시퀀스 중간에 다시 시작했다</td><td><code>BUF_LEN</code>을 <code>N_CH</code>의 배수로 두고, 재시작할 때는 ADC와 DMA를 함께 멈췄다가 다시 시작한다.</td></tr>
+    <tr><td>평균값이 가끔 튄다</td><td>콜백 처리가 32 ms 예산을 넘어 DMA가 처리 중인 절반을 덮어썼다</td><td>콜백에서는 계산만 하고 출력 같은 느린 작업은 main으로 옮긴다.</td></tr>
+    <tr><td>HardFault 또는 엉뚱한 변수가 바뀐다</td><td><code>adc_buf</code>를 지역 변수로 선언했다</td><td>전역 또는 <code>static</code>으로 선언한다.</td></tr>
+  </table></div>
+</section>
+
+<section id="quiz">
+  <h2>10. 확인 문제</h2>
+  <p>먼저 스스로 답을 정해 본 뒤 펼쳐 확인한다.</p>
+  <details><summary><b>문제 1.</b> TIM3 클럭 64 MHz에서 PSC = 63, ARR = 999이면 TRGO 주파수는? ARR만 499로 바꾸면?</summary>
+    <div class="ans"><p>64 MHz / (64 × 1000) = 1 kHz. ARR = 499이면 64 MHz / (64 × 500) = 2 kHz이다.</p></div></details>
+  <details><summary><b>문제 2.</b> BUF_LEN = 128, 2채널, 1 kHz일 때 HT와 TC는 각각 몇 ms마다 생기는가? 초당 몇 번인가?</summary>
+    <div class="ans"><p>트리거 한 번에 2칸이 차므로 128칸은 64 ms에 한 바퀴 돈다. HT는 t = 32, 96, 160 … ms, TC는 t = 64, 128, 192 … ms이다. 각각 64 ms 간격이므로 1000 / 64 ≈ 15.6회/초, 1초 창에서는 15 또는 16이다.</p></div></details>
+  <details><summary><b>문제 3.</b> <code>adc_buf[37]</code>에는 어느 채널의, 몇 번째 스캔 값이 들어 있는가? 어느 절반에 속하는가?</summary>
+    <div class="ans"><p>37 = 18 × 2 + 1이므로 스캔 번호 18(0부터 셈, 즉 19번째 스캔)의 CH1 값이다. 인덱스 0~63이므로 앞 절반에 속하고 HT 콜백에서 처리된다.</p></div></details>
+  <details><summary><b>문제 4.</b> 왜 <code>HAL_ADC_Start_DMA()</code>를 <code>HAL_TIM_Base_Start()</code>보다 먼저 호출하는가?</summary>
+    <div class="ans"><p>타이머가 먼저 돌면 ADC와 DMA가 준비되기 전에 TRGO가 나올 수 있다. 그 트리거는 버려지거나, DMA가 아직 설정되지 않은 상태에서 변환이 일어나 순서가 어긋날 수 있다. 받는 쪽(ADC, DMA)을 먼저 준비하고 마지막에 트리거원(타이머)을 켜는 것이 원칙이다.</p></div></details>
+  <details><summary><b>문제 5.</b> HT 콜백이 40 ms 걸리면 어떤 일이 생기는가?</summary>
+    <div class="ans"><p>HT 이후 DMA는 뒤 절반을 32 ms 동안 채우고 TC를 낸 뒤 다시 앞 절반에 쓰기 시작한다. 콜백이 아직 앞 절반을 읽는 중이므로 마지막 약 8 ms 동안 읽는 데이터가 새 값으로 바뀐다. 또 TC 인터럽트는 같은 IRQ라서 HT 콜백이 끝날 때까지 대기(pending)했다가 늦게 처리된다.</p></div></details>
+  <details><summary><b>문제 6.</b> 이 설정에서 불연속 모드(n = 1)를 켜면 채널당 샘플링 주파수와 HT 간격은 어떻게 되는가?</summary>
+    <div class="ans"><p>트리거마다 1채널만 변환하므로 채널당 500 Hz가 된다. 버퍼는 1 ms에 1칸씩 차므로 128칸에 128 ms가 걸리고, HT/TC는 각각 128 ms 간격(약 7.8회/초)이 된다.</p></div></details>
+  <details><summary><b>문제 7.</b> 1 kHz로 샘플링하는 CH0에 600 Hz 사인파를 넣으면 샘플은 몇 Hz처럼 보이는가? 이유는?</summary>
+    <div class="ans"><p>나이퀴스트 주파수 500 Hz를 넘으므로 에일리어싱이 생겨 |600 − 1000| = 400 Hz처럼 보인다. 샘플만으로는 600 Hz와 400 Hz를 구별할 수 없다. 그래서 ADC 앞에 차단 주파수가 샘플링 주파수의 절반보다 낮은 저역통과 필터(안티에일리어싱 필터)를 둔다.</p></div></details>
+  <details><summary><b>문제 8.</b> 이 예제의 진짜 ISR과 HAL 콜백을 각각 말하라. 콜백 안에서 <code>HAL_UART_Transmit</code>을 부르면 안 되는 이유는?</summary>
+    <div class="ans"><p>진짜 ISR은 <code>DMA1_Channel1_IRQHandler</code>(와 HAL 틱용 <code>SysTick_Handler</code>)이다. HAL 콜백은 <code>HAL_ADC_ConvHalfCpltCallback</code>, <code>HAL_ADC_ConvCpltCallback</code>이다.</p><p>콜백은 ISR 문맥에서 실행되므로 블로킹 송신(수 ms)을 하면 32 ms 처리 예산을 잡아먹고, 같은 우선순위 이하의 다른 인터럽트도 그동안 막힌다. 콜백은 결과를 변수에 남기고 출력은 main에서 한다.</p></div></details>
+</section>
+
+<section>
+  <h2>정리</h2>
+  <div class="tablewrap"><table>
+    <tr><th>예제</th><th>계층</th><th>변환 시작·결과 회수</th><th>핵심</th></tr>
+    <tr><td class="m"><a href="../01_ADC_Single/01_ADC_Single%20예제설명.html">01_ADC_Single</a></td><td>HAL</td><td>연속 변환 + 폴링</td><td>PA0(CH0), 교정, mV 환산</td></tr>
+    <tr><td class="m"><a href="../02_ADC_Temperature/02_ADC_Temperature%20%EC%98%88%EC%A0%9C%EC%84%A4%EB%AA%85.html">02_ADC_Temperature</a></td><td>HAL</td><td>연속 변환 + 폴링</td><td>내부 온도 센서(CH16), 긴 샘플링 시간</td></tr>
+    <tr><td class="m"><a href="../03_ADC_Multi/ADC%20다채널%20예제설명.html">03_ADC_Multi</a></td><td>HAL</td><td>스캔 + 불연속, 폴링</td><td>4채널(A0/A1/A2/Vrefint)</td></tr>
+    <tr><td class="m"><b>04_ADC_DMA_TimTrigger (이 예제설명)</b></td><td>HAL+TIM+DMA</td><td>TIM3 TRGO 1 kHz + DMA 원형</td><td>반 버퍼 처리</td></tr>
+    <tr><td class="m"><a href="../05_ADC_AnalogWatchdog_c/05_ADC_AnalogWatchdog%20예제설명.html">05_ADC_AnalogWatchdog_c</a></td><td>HAL+DMA</td><td>연속 변환 + DMA 1워드 원형, 하드웨어 창 비교</td><td>전압 창 이탈 감시</td></tr>
+    <tr><td class="m"><a href="../06_ADC_Vrefint_VDDA_c/06_ADC_Vrefint_VDDA%20예제설명.html">06_ADC_Vrefint_VDDA_c</a></td><td>HAL</td><td>연속 변환 + 폴링(16회 합)</td><td>Vrefint로 VDDA 역산·보정</td></tr>
+    <tr><td class="m"><a href="../07_ADC_Potentiometer_PWM_c/07_ADC_Potentiometer_PWM%20예제설명.html">07_ADC_Potentiometer_PWM_c</a></td><td>HAL+DMA+TIM</td><td>DMA + PWM 출력</td><td>이동평균·감마 → LED 밝기</td></tr>
+  </table></div>
+  <h3>역할 분담</h3>
+  <div class="tablewrap"><table>
+    <tr><th>역할</th><th>담당</th><th>핵심 설정</th></tr>
+    <tr><td>언제 변환하나</td><td class="kt">TIM3 (1 kHz)</td><td><code>PSC = 63</code>, <code>ARR = 999</code>, <code>CR2.MMS = 010</code></td></tr>
+    <tr><td>무엇을 변환하나</td><td>ADC1 스캔</td><td><code>EXTSEL = 100</code>, <code>SCAN = 1</code>, <code>DISCEN = 0</code>, <code>SQR1.L = 1</code></td></tr>
+    <tr><td>결과를 어디로</td><td class="kd">DMA1 채널1</td><td><code>CIRC = 1</code>, <code>MINC = 1</code>, 반워드, <code>CNDTR = 128</code></td></tr>
+    <tr><td>언제 처리하나</td><td>CPU 콜백</td><td>HT → 앞 절반, TC → 뒤 절반, 예산 32 ms</td></tr>
+    <tr><td>언제 보여 주나</td><td>main 루프</td><td>1초마다 UART, 샘플링과 독립</td></tr>
+  </table></div>
+  <p><b>다음 단계.</b> <code>05_ADC_AnalogWatchdog_c</code>는 CPU가 값을 보지 않아도 하드웨어가 전압 창 이탈을 감시한다. 두 ADC를 동시에 샘플링하는 <code>12_Advanced_Topics/02_ADC_DualMode_c</code>, 타이머 TRGO를 다른 장치에 연결하는 <code>12_Advanced_Topics/05_TIM_Cascade32_c</code>도 이 예제설명의 트리거 체인을 그대로 쓴다.</p>
+  <div class="nextprev"><a href="../03_ADC_Multi/ADC%20%EB%8B%A4%EC%B1%84%EB%84%90%20%EC%98%88%EC%A0%9C%EC%84%A4%EB%AA%85.html">← 03_ADC_Multi</a><a href="../05_ADC_AnalogWatchdog_c/05_ADC_AnalogWatchdog%20%EC%98%88%EC%A0%9C%EC%84%A4%EB%AA%85.html">05_ADC_AnalogWatchdog_c →</a></div>
+  <footer>근거 파일: 이 폴더(<code>Examples/03_ADC/04_ADC_DMA_TimTrigger</code>)의 <code>Core/Src/main.c</code>, <code>Core/Src/stm32f1xx_hal_msp.c</code>, <code>Core/Src/stm32f1xx_it.c</code>, <code>ADC_DMA_TimTrigger.ioc</code>, 그리고 HAL 드라이버 <code>stm32f1xx_hal_adc.c</code>(<code>HAL_ADC_Start_DMA</code>), <code>stm32f1xx_hal_dma.c</code>(<code>HAL_DMA_IRQHandler</code>). 계층: HAL + TIM + DMA. 레지스터·비트 이름은 RM0008 11장(ADC), 13장(DMA), 15장(범용 타이머) 기준이다. 7절 코드는 main.c를 요약한 것이며 생략된 줄이 있다. 짝 예제설명: <code>03_ADC_Multi/ADC 다채널 예제설명.html</code>.</footer>
+</section>
+</div>
+
+<script>
+(function(){
+  var $=function(id){return document.getElementById(id)};
+  var BUF=128,HALF=64;
+  var S;
+  function mv(id){return Number($(id).value)}
+  function a0At(tms){ /* A0 = 직류 + 사인, 0~3300 mV로 제한 */
+    var v=mv('rA0')+mv('rAmp')*Math.sin(2*Math.PI*Number($('selF').value)*tms/1000);
+    return Math.max(0,Math.min(3300,v));
+  }
+  function toRaw(v){return Math.max(0,Math.min(4095,Math.round(v/3300*4095+Math.round(Math.random()*4-2))))}
+  function addLog(t){S.log.unshift(t);if(S.log.length>40)S.log.pop();$('log').textContent=S.log.join('\n')}
+
+  function reset(){
+    if(S&&S.playing)stop();
+    S={t:0,trig:0,idx:0,buf:new Array(BUF).fill(null),ht:0,tc:0,disc:0,
+       q:[],lost:0,ovr:0,ovrSet:{},avg:[null,null],lastH:0,lastF:0,uart:[],
+       samples:[],lostPts:[],log:[],msg:''};
+    $('log').textContent='';$('uart').textContent='';
+    $('calc').textContent='재생 또는 TRGO 1회를 눌러 시작한다. 첫 TRGO는 TIM3 시작 1 ms 뒤에 나온다.';
+    buildGrid();render();
+  }
+
+  /* DMA 전송 1회: DR → adc_buf[idx] */
+  function dmaWrite(ch,raw){
+    var i=S.idx,h=i<HALF?0:1,lines=[];
+    if(S.q.some(function(w){return w.half===h&&w.start<=S.t&&S.t<w.until})){S.ovr++;S.ovrSet[i]=true;var old=S.buf[i];if(old&&old.ch===0){S.lostPts.push({t:old.t,v:old.v});if(S.lostPts.length>200)S.lostPts.shift()}}
+    else delete S.ovrSet[i];
+    S.buf[i]={v:raw,ch:ch,t:S.t};
+    S.idx=i+1;
+    if(S.idx===HALF)lines.push(event('HT',0));
+    if(S.idx===BUF){S.idx=0;lines.push(event('TC',1));}
+    return lines;
+  }
+  /* HT/TC: DMA 인터럽트 → 콜백이 방금 찬 절반을 처리.
+     S.q = 콜백 처리 구간 [start, until). 콜백은 ISR 문맥이라 하나씩 차례로 실행된다.
+     같은 플래그(HTIF1 또는 TCIF1)가 이미 대기 중이면 새 이벤트는 그 플래그에 합쳐져 콜백 1회가 사라진다. */
+  function event(kind,half){
+    S.q=S.q.filter(function(w){return w.until>S.t});
+    if(S.q.some(function(w){return w.kind===kind&&w.start>S.t})){
+      S.lost++;addLog(kind+' t='+S.t+' 놓침 (같은 플래그 대기 중)');
+      return kind+' (t='+S.t+' ms): 이전 '+kind+' 콜백이 아직 시작도 못 했다 → 플래그가 합쳐져 콜백 1회 누락';
+    }
+    if(kind==='HT')S.ht++;else S.tc++;
+    var busy=S.q.reduce(function(m,w){return Math.max(m,w.until)},S.t),pt=Number($('selProc').value);
+    var start=busy,late=start>S.t;
+    S.q.push({kind:kind,half:half,start:start,until:start+pt});
+    var off=half*HALF,sum=[0,0],cnt=[0,0];
+    for(var k=0;k<HALF;k++){var c=S.buf[off+k];if(c){sum[c.ch]+=c.v;cnt[c.ch]++}}
+    S.avg=[cnt[0]?Math.floor(sum[0]/cnt[0]):0,cnt[1]?Math.floor(sum[1]/cnt[1]):0];
+    var s=kind+' (t='+S.t+' ms, CNDTR='+(kind==='HT'?64:'0→128')+'): '+(kind==='HT'?'HAL_ADC_ConvHalfCpltCallback → 앞 절반 [0..63]':'HAL_ADC_ConvCpltCallback → 뒤 절반 [64..127]')+
+      ' 처리. avg_ch = ['+S.avg[0]+', '+S.avg[1]+']'+(late?'  ※ 이전 콜백이 끝나지 않아 '+(start-S.t).toFixed(1)+' ms 늦게 시작':'');
+    addLog(kind+' t='+S.t+' avg=['+S.avg.join(', ')+']'+(late?' (지연)':''));
+    return s;
+  }
+  /* TRGO 1회 */
+  function trgo(){
+    S.t++;S.trig++;
+    var mode=$('selMode').value,lines=[],chs=mode==='scan'?[0,1]:[S.disc];
+    if(mode==='disc')S.disc^=1;
+    var desc=[];
+    chs.forEach(function(ch,j){
+      var tconv=S.t+j*0.0064,v=ch===0?a0At(tconv):mv('rA1'),raw=toRaw(v);
+      if(ch===0){S.samples.push({t:tconv,v:raw});if(S.samples.length>200)S.samples.shift()}
+      desc.push('CH'+ch+'='+raw+' → adc_buf['+S.idx+']');
+      lines=lines.concat(dmaWrite(ch,raw));
+    });
+    S.msg='TRGO #'+S.trig+' (t='+S.t+' ms): '+(mode==='scan'?'시퀀스 2채널 변환':'불연속: 1채널만 변환')+', DMA 전송 '+desc.join(', ')+
+      (lines.length?'\n'+lines.join('\n'):'');
+    if(S.t%1000===0)uartLine();
+  }
+  function pad4(x){x=String(x);while(x.length<4)x=' '+x;return x}
+  function uartLine(){
+    var line='CH0='+pad4(S.avg[0]===null?0:S.avg[0])+' CH1='+pad4(S.avg[1]===null?0:S.avg[1])+'  (half '+(S.ht-S.lastH)+'/s, full '+(S.tc-S.lastF)+'/s)';
+    S.lastH=S.ht;S.lastF=S.tc;S.uart.push(line);if(S.uart.length>6)S.uart.shift();
+    $('uart').textContent=S.uart.join('\n');
+  }
+
+  function stepBtn(){trgo();$('calc').textContent=S.msg;render()}
+  function nextBtn(){
+    var h=S.ht,c=S.tc,g=0;
+    while(S.ht===h&&S.tc===c&&g++<300)trgo();
+    $('calc').textContent=S.msg;render();
+  }
+  function secBtn(){
+    var target=(Math.floor(S.t/1000)+1)*1000;
+    while(S.t<target)trgo();
+    $('calc').textContent='t = '+S.t+' ms까지 진행했다. 지난 1초 동안 HT, TC 횟수가 UART 출력에 찍혔다.\n'+S.msg;render();
+  }
+
+  /* 재생 */
+  var raf=null,acc=0,lastTs=0;
+  function loop(ts){
+    if(!S.playing)return;
+    if(!lastTs)lastTs=ts;
+    acc+=(ts-lastTs)/1000*Number($('selSpeed').value);lastTs=ts;
+    var n=0;while(acc>=1&&n<60){trgo();acc-=1;n++}
+    if(acc>60)acc=0;
+    if(n){$('calc').textContent=S.msg;render()}
+    raf=requestAnimationFrame(loop);
+  }
+  function play(){S.playing=true;lastTs=0;acc=0;$('bPlay').textContent='⏸ 정지';raf=requestAnimationFrame(loop)}
+  function stop(){S.playing=false;if(raf)cancelAnimationFrame(raf);$('bPlay').textContent='▶ 재생'}
+
+  var cells=[];
+  function buildGrid(){
+    cells=[];
+    ['g0','g1'].forEach(function(id,h){
+      var g=$(id),html='';
+      for(var k=0;k<HALF;k++)html+='<div class="cell" title="adc_buf['+(h*HALF+k)+']"><i></i></div>';
+      g.innerHTML=html;
+      Array.prototype.forEach.call(g.children,function(el){cells.push(el)});
+    });
+  }
+  function render(){
+    $('lA0').textContent=mv('rA0')+' mV';$('lAmp').textContent=mv('rAmp')+' mV';$('lA1').textContent=mv('rA1')+' mV';
+    for(var i=0;i<BUF;i++){
+      var c=S.buf[i],el=cells[i];
+      el.className='cell'+(c?(c.ch===0?' a':' b'):'')+(i===S.idx?' ptr':'')+(S.ovrSet[i]?' ovr':'');
+      el.firstChild.style.height=c?(c.v/4095*100).toFixed(1)+'%':'0';
+    }
+    var cur=null;S.q.forEach(function(w){if(w.start<=S.t&&S.t<w.until)cur=w});
+    for(var h=0;h<2;h++){
+      var on=!!cur&&cur.half===h;
+      $('g'+h).className='grid'+(on?' proc':'');
+      var dmaHere=(S.idx<HALF?0:1)===h;
+      var st=$('st'+h);
+      if(on){st.textContent='CPU 처리 중 (콜백)';st.className='st proc'}
+      else if(dmaHere){st.textContent='DMA가 채우는 중';st.className='st fill'}
+      else{st.textContent='처리 완료, 대기';st.className='st'}
+    }
+    $('vT').textContent=S.t+' ms';$('vTrig').textContent=S.trig;$('vCnd').textContent=BUF-S.idx;
+    $('vHT').textContent=S.ht+' / '+S.tc;
+    $('vAvg').textContent=(S.avg[0]===null?'–':S.avg[0])+' / '+(S.avg[1]===null?'–':S.avg[1]);
+    $('vOvr').textContent=S.ovr+' / '+S.lost;$('sOvr').className='stat'+(S.ovr||S.lost?' bad':'');
+    drawWave();
+  }
+  /* 최근 128 ms의 CH0: 실제 입력(연속), 샘플(점), 덮어쓰여 사라진 샘플(빨간 ×).
+     사라진 샘플은 덮어쓴 값보다 버퍼 한 바퀴(64 ms) 앞선 시각에 있어 창이 64 ms보다 길어야 보인다. */
+  function drawWave(){
+    var W=640,H=140,pad=8,span=128,t1=Math.max(S.t,span),t0=t1-span;
+    var x=function(t){return pad+(t-t0)/span*(W-2*pad)},y=function(mvv){return H-pad-mvv/3300*(H-2*pad)};
+    var g='<line class="gl" x1="'+pad+'" y1="'+y(1650)+'" x2="'+(W-pad)+'" y2="'+y(1650)+'"/>';
+    var d='';for(var k=0;k<=400;k++){var tt=t0+span*k/400;d+=(k?'L':'M')+x(tt).toFixed(1)+','+y(a0At(tt)).toFixed(1)}
+    g+='<path class="sig" d="'+d+'"/>';
+    var pts=S.samples.filter(function(s){return s.t>=t0&&s.t<=t1});
+    if(pts.length>1){var r='';pts.forEach(function(s,k){r+=(k?'L':'M')+x(s.t).toFixed(1)+','+y(s.v/4095*3300).toFixed(1)});g+='<path class="rec" d="'+r+'"/>'}
+    pts.forEach(function(s){g+='<circle class="smp" cx="'+x(s.t).toFixed(1)+'" cy="'+y(s.v/4095*3300).toFixed(1)+'" r="2.2"/>'});
+    S.lostPts.filter(function(s){return s.t>=t0&&s.t<=t1}).forEach(function(s){
+      var cx=x(s.t),cy=y(s.v/4095*3300);
+      g+='<path class="lost" d="M'+(cx-4).toFixed(1)+','+(cy-4).toFixed(1)+' L'+(cx+4).toFixed(1)+','+(cy+4).toFixed(1)+' M'+(cx-4).toFixed(1)+','+(cy+4).toFixed(1)+' L'+(cx+4).toFixed(1)+','+(cy-4).toFixed(1)+'"/>'});
+    g+='<text class="lab" x="'+pad+'" y="12">'+t0.toFixed(0)+' ms</text><text class="lab" x="'+(W-pad-50)+'" y="12">'+t1.toFixed(0)+' ms</text>';
+    $('wave').innerHTML=g;
+  }
+
+  $('bPlay').onclick=function(){S.playing?stop():play()};
+  $('bStep').onclick=stepBtn;$('bNext').onclick=nextBtn;$('bSec').onclick=secBtn;$('bReset').onclick=reset;
+  $('selMode').onchange=function(){reset();$('calc').textContent=this.value==='scan'?'스캔, DISCEN=0: TRGO마다 CH0, CH1 두 칸이 찬다.':'불연속 n=1: TRGO마다 한 칸(CH0, CH1 교대)만 찬다. 버퍼가 두 배로 천천히 찬다.'};
+  ['rA0','rAmp','rA1'].forEach(function(id){$(id).oninput=render});
+  $('selF').onchange=render;
+  S={playing:false};
+  reset();
+})();
+</script>
+</body></html>
