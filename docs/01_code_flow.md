@@ -49,7 +49,7 @@
 | TIM3 | PA6(D12) | PSC 71, ARR 999, TRGO=Update, CH1 토글 | 샘플링 트리거 + 측정용 구형파 |
 | TIM1 | PA8(D7) | PSC 0, ARR 3599, PWM1 | 20kHz PWM 출력 |
 | USART2 | PA2/PA3 (ST-Link USB) | 115200 8N1 | PC 터미널 출력 |
-| GPIO | PA5(D13, LD2) | 출력 | 입력이 절반 이상이면 켜짐 |
+| GPIO | PA5(D13, LD2) | 출력 | ADC 평균이 2048 초과이면 켜짐 |
 | IWDG | - | /32, 1249 | 약 1초 워치독 |
 
 ## 진짜 ISR과 콜백의 구분
