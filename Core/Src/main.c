@@ -60,7 +60,11 @@
 #define N_SCAN      32                       /* 절반 버퍼당 스캔 횟수 (1kHz -> 32ms) */
 #define BUF_LEN     (N_CH * N_SCAN * 2)      /* 128 반워드 */
 
-#define PWM_ARR     3599                     /* TIM1 ARR, MX_TIM1_Init 값과 같아야 함 */
+#ifdef SIM_PROTEUS
+#define PWM_ARR     3199                     /* 64MHz / 3200 = 20kHz (시뮬레이션) */
+#else
+#define PWM_ARR     3599                     /* 72MHz / 3600 = 20kHz (실보드) */
+#endif                    /* TIM1 ARR, MX_TIM1_Init 값과 같아야 함 */
 #define PRINT_MS    250                      /* UART 출력 주기 */
 #define IWDG_TEST   0                        /* 1: 5초 뒤 IWDG 갱신 중단 -> 리셋 시연 */
 /* USER CODE END PD */
@@ -166,6 +170,13 @@ int main(void)
   uart_puts(msg);
 
   /* 받는 쪽(ADC, DMA, PWM)을 먼저 준비하고 마지막에 트리거원(TIM3)을 켠다 */
+  #ifdef SIM_PROTEUS
+  /* 64MHz 기준으로 1kHz / 20kHz 유지 */
+  __HAL_TIM_SET_PRESCALER(&htim3, 63);        /* 64MHz / 64 / 1000 = 1kHz */
+  __HAL_TIM_SET_AUTORELOAD(&htim1, PWM_ARR);  /* 64MHz / 3200 = 20kHz */
+  htim3.Instance->EGR = TIM_EGR_UG;           /* 바뀐 값 즉시 적용 */
+  htim1.Instance->EGR = TIM_EGR_UG;
+#endif
   if (HAL_ADCEx_Calibration_Start(&hadc1) != HAL_OK) Error_Handler();
   if (HAL_ADC_Start_DMA(&hadc1, (uint32_t *)adc_buf, BUF_LEN) != HAL_OK) Error_Handler();
   if (HAL_TIM_PWM_Start(&htim1, TIM_CHANNEL_1) != HAL_OK) Error_Handler();  /* TIM1: BDTR.MOE도 켬 */
@@ -247,6 +258,15 @@ void SystemClock_Config(void)
   RCC_OscInitStruct.PLL.PLLState = RCC_PLL_ON;
   RCC_OscInitStruct.PLL.PLLSource = RCC_PLLSOURCE_HSE;
   RCC_OscInitStruct.PLL.PLLMUL = RCC_PLL_MUL9;
+#ifdef SIM_PROTEUS
+  /* Proteus에는 HSE(ST-Link MCO 8MHz)가 없어서 HSI/2 x 16 = 64MHz 사용 */
+  RCC_OscInitStruct.OscillatorType = RCC_OSCILLATORTYPE_HSI | RCC_OSCILLATORTYPE_LSI;
+  RCC_OscInitStruct.HSEState = RCC_HSE_OFF;
+  RCC_OscInitStruct.HSICalibrationValue = RCC_HSICALIBRATION_DEFAULT;
+  RCC_OscInitStruct.PLL.PLLSource = RCC_PLLSOURCE_HSI_DIV2;
+  RCC_OscInitStruct.PLL.PLLMUL = RCC_PLL_MUL16;
+#endif
+
   if (HAL_RCC_OscConfig(&RCC_OscInitStruct) != HAL_OK)
   {
     Error_Handler();
