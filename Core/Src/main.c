@@ -16,28 +16,28 @@
  ******************************************************************************
  */
 /**
- * 04_ADC_DMA_TimTrigger  —  [계층: HAL]  타이머 트리거 + ADC 스캔 + DMA 원형 저장
+ * Term project  (기반: 04_ADC_DMA_TimTrigger 예제)
  *
- * 동작 (CPU 개입 없이 정확한 주기로 샘플링)
- *   TIM3 업데이트 이벤트(1kHz) --TRGO--> ADC1 외부 트리거 --> CH0(PA0), CH1(PA1) 2채널 스캔 변환
- *   --> DMA1 채널1 이 결과를 adc_buf[] 에 원형(circular)으로 저장
- *   --> 버퍼 절반(HT)/끝(TC)마다 콜백 -> 평균 계산. 1초마다 UART 출력.
+ * 동작
+ *   TIM3 업데이트(1kHz) --TRGO--> ADC1 스캔 변환 CH0(PA0), CH1(PA1)
+ *   --> DMA1 채널1 원형 버퍼 adc_buf[] --> HT/TC 콜백에서 32ms 평균
+ *   --> main: CH0 평균으로 TIM1_CH1(PA8) 20kHz PWM 듀티 제어
+ *             CH0 > 절반이면 LD2(PA5) 켬
+ *             250ms마다 USART2(115200 8N1) 출력
+ *             IWDG(약 1s) 갱신
+ *   TIM3_CH1(PA6): 출력비교 토글 -> 500Hz 구형파. 에지 하나 = 샘플링 시점 하나 (AD2 측정용)
  *
- * 왜 타이머 트리거인가: 소프트웨어 시작/연속 변환은 샘플 간격이 흔들리거나 변환시간에 좌우된다.
- *   TRGO 트리거는 샘플링 주파수(1kHz)가 타이머로 정확히 정해져 FFT/필터 같은 신호처리에 적합하다.
+ * 클럭 (과제 기준)
+ *   HSE 8MHz(ST-Link MCO, BYPASS) x PLL9 = SYSCLK 72MHz
+ *   AHB 72MHz, APB1 36MHz (TIM2~4 클럭 72MHz), APB2 72MHz (TIM1 클럭 72MHz), ADC 72/6 = 12MHz
  *
- * 핀: PA0(A0), PA1(A1)에 가변저항 또는 0~3.3V 신호 연결 (미연결 시 플로팅 값이 나온다)
- *
- * 하드웨어 대응 (RM0008)
- *   TIM3->CR2.MMS = 010 (TRGO = 업데이트 이벤트)
- *   ADC1->CR2: EXTSEL = 100 (TIM3_TRGO), EXTTRIG = 1, DMA = 1, ADON, (CONT = 0)
- *   ADC1->CR1.SCAN = 1, ADC1->SQR1.L = 1 (변환 2개), SQR3 = {CH0, CH1}, SMPR2 = 55.5 사이클
- *   ADC 클럭 = PCLK2(64MHz)/6 = 10.67MHz (최대 14MHz)
- *   DMA1_Channel1: 주변장치->메모리, 반워드, 원형, HT/TC 인터럽트
- *
- * ISR vs 콜백
- *   DMA1_Channel1_IRQHandler (stm32f1xx_it.c, 진짜 ISR) -> HAL_DMA_IRQHandler()
- *     -> HAL_ADC_ConvHalfCpltCallback() / HAL_ADC_ConvCpltCallback() (이 파일)
+ * 계산 근거
+ *   TIM1 PWM : 72MHz / ((0+1) x (3599+1)) = 20kHz,   듀티 = CCR1 / 3600
+ *   TIM3 트리거: 72MHz / ((71+1) x (999+1)) = 1kHz
+ *   ADC 변환 : (55.5 + 12.5) / 12MHz = 5.67us/채널, 2채널 11.3us << 1ms
+ *   USART2   : 36MHz / (16 x 115200) = 19.53 -> BRR 19.5625 -> 115,015bps (오차 -0.16%)
+ *   IWDG     : LSI 40kHz / 32 = 1.25kHz, (1249+1) / 1.25kHz = 1.0s
+ *   DMA 버퍼 : 2채널 x 32스캔 x 2 = 128, 절반 = 32ms, HT/TC 각 15.6회/s (합 31.25회/s)
  */
 /* USER CODE END Header */
 /* Includes ------------------------------------------------------------------*/
@@ -46,6 +46,7 @@
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
 #include <stdio.h>
+#include <string.h>
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -57,8 +58,11 @@
 /* USER CODE BEGIN PD */
 #define N_CH        2
 #define N_SCAN      32                       /* 절반 버퍼당 스캔 횟수 (1kHz -> 32ms) */
-#define BUF_LEN     (N_CH * N_SCAN * 2)      /* 2 (절반) x 32 스캔 x 2 채널 = 128 반워드 */
+#define BUF_LEN     (N_CH * N_SCAN * 2)      /* 128 반워드 */
 
+#define PWM_ARR     3599                     /* TIM1 ARR, MX_TIM1_Init 값과 같아야 함 */
+#define PRINT_MS    250                      /* UART 출력 주기 */
+#define IWDG_TEST   0                        /* 1: 5초 뒤 IWDG 갱신 중단 -> 리셋 시연 */
 /* USER CODE END PD */
 
 /* Private macro -------------------------------------------------------------*/
@@ -69,6 +73,8 @@
 /* Private variables ---------------------------------------------------------*/
 ADC_HandleTypeDef hadc1;
 DMA_HandleTypeDef hdma_adc1;
+IWDG_HandleTypeDef hiwdg;
+TIM_HandleTypeDef htim1;
 TIM_HandleTypeDef htim3;
 UART_HandleTypeDef huart2;
 
@@ -76,6 +82,7 @@ UART_HandleTypeDef huart2;
 static uint16_t adc_buf[BUF_LEN];            /* [ch0, ch1, ch0, ch1, ...] 인터리브 */
 static volatile uint32_t avg_ch[N_CH];       /* 최근 절반 버퍼의 채널별 평균 */
 static volatile uint32_t half_events, full_events;
+static volatile uint8_t  new_data;
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -84,14 +91,16 @@ static void MX_GPIO_Init(void);
 static void MX_DMA_Init(void);
 static void MX_ADC1_Init(void);
 static void MX_TIM3_Init(void);
+static void MX_TIM1_Init(void);
 static void MX_USART2_UART_Init(void);
+static void MX_IWDG_Init(void);
 /* USER CODE BEGIN PFP */
 
 /* USER CODE END PFP */
 
 /* Private user code ---------------------------------------------------------*/
 /* USER CODE BEGIN 0 */
-/* 절반 버퍼(offset 부터 N_CH*N_SCAN 개)의 채널별 평균. ISR 문맥에서 호출되므로 짧게 */
+/* 절반 버퍼의 채널별 평균. ISR 문맥에서 호출되므로 짧게 */
 static void process_half(const uint16_t *p)
 {
     uint32_t sum[N_CH] = {0};
@@ -99,6 +108,12 @@ static void process_half(const uint16_t *p)
         for (uint32_t c = 0; c < N_CH; c++)
             sum[c] += p[i * N_CH + c];
     for (uint32_t c = 0; c < N_CH; c++) avg_ch[c] = sum[c] / N_SCAN;
+    new_data = 1;
+}
+
+static void uart_puts(const char *s)
+{
+    HAL_UART_Transmit(&huart2, (uint8_t *)s, (uint16_t)strlen(s), 50);
 }
 /* USER CODE END 0 */
 
@@ -110,8 +125,10 @@ int main(void)
 {
 
   /* USER CODE BEGIN 1 */
-  char msg[96];
-  uint32_t last_h = 0, last_f = 0;
+  char msg[128];
+  uint32_t ev_last = 0, ev_rate = 0;
+  uint32_t t_print, t_rate, t_boot;
+  uint8_t  iwdg_reset;
   /* USER CODE END 1 */
 
   /* MCU Configuration--------------------------------------------------------*/
@@ -120,7 +137,8 @@ int main(void)
   HAL_Init();
 
   /* USER CODE BEGIN Init */
-
+  iwdg_reset = (__HAL_RCC_GET_FLAG(RCC_FLAG_IWDGRST) != RESET);  /* RCC->CSR.IWDGRSTF */
+  __HAL_RCC_CLEAR_RESET_FLAGS();
   /* USER CODE END Init */
 
   /* Configure the system clock */
@@ -132,14 +150,25 @@ int main(void)
 
   /* Initialize all configured peripherals */
   MX_GPIO_Init();
-  MX_DMA_Init();
+  MX_DMA_Init();          /* DMA를 ADC보다 먼저 초기화 */
   MX_ADC1_Init();
   MX_TIM3_Init();
+  MX_TIM1_Init();
   MX_USART2_UART_Init();
+  MX_IWDG_Init();         /* 이 시점부터 1초 안에 갱신해야 함 */
   /* USER CODE BEGIN 2 */
-  if (HAL_ADCEx_Calibration_Start(&hadc1) != HAL_OK) Error_Handler();   /* ADC1->CR2.CAL */
+  uart_puts(iwdg_reset ? "\r\n[RESET] by IWDG\r\n" : "\r\n[RESET] power-on / reset button\r\n");
+  snprintf(msg, sizeof msg, "SYSCLK=%lu Hz, ADC 1kHz x2ch / PWM 20kHz / UART 115200\r\n",
+           (unsigned long)HAL_RCC_GetSysClockFreq());
+  uart_puts(msg);
+
+  /* 받는 쪽(ADC, DMA, PWM)을 먼저 준비하고 마지막에 트리거원(TIM3)을 켠다 */
+  if (HAL_ADCEx_Calibration_Start(&hadc1) != HAL_OK) Error_Handler();
   if (HAL_ADC_Start_DMA(&hadc1, (uint32_t *)adc_buf, BUF_LEN) != HAL_OK) Error_Handler();
-  if (HAL_TIM_Base_Start(&htim3) != HAL_OK) Error_Handler();            /* 인터럽트 없이 TRGO 만 사용 (TIM3->CR1.CEN = 1) */
+  if (HAL_TIM_PWM_Start(&htim1, TIM_CHANNEL_1) != HAL_OK) Error_Handler();  /* TIM1: BDTR.MOE도 켬 */
+  if (HAL_TIM_OC_Start(&htim3, TIM_CHANNEL_1) != HAL_OK) Error_Handler();   /* CCER.CC1E + CR1.CEN, TRGO 시작 */
+
+  t_print = t_rate = t_boot = HAL_GetTick();
   /* USER CODE END 2 */
 
   /* Infinite loop */
@@ -149,16 +178,47 @@ int main(void)
     /* USER CODE END WHILE */
 
     /* USER CODE BEGIN 3 */
-    HAL_Delay(1000);
-    uint32_t h = half_events, f = full_events;
-    int n = snprintf(msg, sizeof msg, "CH0=%4lu CH1=%4lu  (half %lu/s, full %lu/s)\r\n",
-                     (unsigned long)avg_ch[0], (unsigned long)avg_ch[1],
-                     (unsigned long)(h - last_h), (unsigned long)(f - last_f));
-    last_h = h; last_f = f;
-    /* 기대값: half, full 각각 15 또는 16 (평균 15.6).
-     *   버퍼 전체 BUF_LEN = 128 = 2채널 x 64스캔 -> 1kHz 에서 한 바퀴 64ms.
-     *   HT, TC 는 한 바퀴에 한 번씩 -> 1000 / 64 = 15.6 회/s (둘을 합치면 31.25 회/s) */
-    HAL_UART_Transmit(&huart2, (uint8_t *)msg, (uint16_t)n, 100);
+    uint32_t now = HAL_GetTick();
+
+    /* 1) 새 평균 -> PWM 듀티, LED */
+    if (new_data) {
+      new_data = 0;
+      uint32_t v0 = avg_ch[0];
+      uint32_t ccr = v0 * (PWM_ARR + 1) / 4096;              /* 0 ~ 3599 */
+      __HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_1, ccr);     /* TIM1->CCR1 */
+      HAL_GPIO_WritePin(LD2_GPIO_Port, LD2_Pin, (v0 > 2048) ? GPIO_PIN_SET : GPIO_PIN_RESET);
+    }
+
+    /* 2) 1초마다 HT+TC 콜백 횟수 -> 샘플링이 1kHz로 도는지 확인 (기대값 31 또는 32) */
+    if (now - t_rate >= 1000) {
+      t_rate += 1000;
+      uint32_t ev = half_events + full_events;
+      ev_rate = ev - ev_last;
+      ev_last = ev;
+    }
+
+    /* 3) UART 출력 */
+    if (now - t_print >= PRINT_MS) {
+      t_print += PRINT_MS;
+      __disable_irq();                                       /* 두 채널을 같은 절반에서 복사 */
+      uint32_t a0 = avg_ch[0], a1 = avg_ch[1];
+      __enable_irq();
+      uint32_t mv0 = a0 * 3300 / 4095;
+      uint32_t duty10 = __HAL_TIM_GET_COMPARE(&htim1, TIM_CHANNEL_1) * 1000 / (PWM_ARR + 1);
+      snprintf(msg, sizeof msg, "CH0=%4lu (%4lumV) CH1=%4lu  DUTY=%3lu.%lu%%  CB=%lu/s\r\n",
+               (unsigned long)a0, (unsigned long)mv0, (unsigned long)a1,
+               (unsigned long)(duty10 / 10), (unsigned long)(duty10 % 10),
+               (unsigned long)ev_rate);
+      uart_puts(msg);
+    }
+
+    /* 4) IWDG 갱신 */
+#if IWDG_TEST
+    if (now - t_boot < 5000) HAL_IWDG_Refresh(&hiwdg);
+#else
+    (void)t_boot;
+    HAL_IWDG_Refresh(&hiwdg);                                /* IWDG->KR = 0xAAAA */
+#endif
   }
   /* USER CODE END 3 */
 }
@@ -175,13 +235,16 @@ void SystemClock_Config(void)
 
   /** Initializes the RCC Oscillators according to the specified parameters
   * in the RCC_OscInitTypeDef structure.
+  * Nucleo-F103RB: HSE = ST-Link MCO 8MHz 외부 클럭 -> BYPASS
   */
-  RCC_OscInitStruct.OscillatorType = RCC_OSCILLATORTYPE_HSI;
+  RCC_OscInitStruct.OscillatorType = RCC_OSCILLATORTYPE_HSE | RCC_OSCILLATORTYPE_LSI;
+  RCC_OscInitStruct.HSEState = RCC_HSE_BYPASS;
+  RCC_OscInitStruct.HSEPredivValue = RCC_HSE_PREDIV_DIV1;
   RCC_OscInitStruct.HSIState = RCC_HSI_ON;
-  RCC_OscInitStruct.HSICalibrationValue = RCC_HSICALIBRATION_DEFAULT;
+  RCC_OscInitStruct.LSIState = RCC_LSI_ON;
   RCC_OscInitStruct.PLL.PLLState = RCC_PLL_ON;
-  RCC_OscInitStruct.PLL.PLLSource = RCC_PLLSOURCE_HSI_DIV2;
-  RCC_OscInitStruct.PLL.PLLMUL = RCC_PLL_MUL16;
+  RCC_OscInitStruct.PLL.PLLSource = RCC_PLLSOURCE_HSE;
+  RCC_OscInitStruct.PLL.PLLMUL = RCC_PLL_MUL9;             /* 8MHz x 9 = 72MHz */
   if (HAL_RCC_OscConfig(&RCC_OscInitStruct) != HAL_OK)
   {
     Error_Handler();
@@ -192,17 +255,17 @@ void SystemClock_Config(void)
   RCC_ClkInitStruct.ClockType = RCC_CLOCKTYPE_HCLK|RCC_CLOCKTYPE_SYSCLK
                               |RCC_CLOCKTYPE_PCLK1|RCC_CLOCKTYPE_PCLK2;
   RCC_ClkInitStruct.SYSCLKSource = RCC_SYSCLKSOURCE_PLLCLK;
-  RCC_ClkInitStruct.AHBCLKDivider = RCC_SYSCLK_DIV1;
-  RCC_ClkInitStruct.APB1CLKDivider = RCC_HCLK_DIV2;
-  RCC_ClkInitStruct.APB2CLKDivider = RCC_HCLK_DIV1;
+  RCC_ClkInitStruct.AHBCLKDivider = RCC_SYSCLK_DIV1;       /* HCLK 72MHz */
+  RCC_ClkInitStruct.APB1CLKDivider = RCC_HCLK_DIV2;        /* PCLK1 36MHz (최대 36MHz) */
+  RCC_ClkInitStruct.APB2CLKDivider = RCC_HCLK_DIV1;        /* PCLK2 72MHz */
 
-  if (HAL_RCC_ClockConfig(&RCC_ClkInitStruct, FLASH_LATENCY_2) != HAL_OK)
+  if (HAL_RCC_ClockConfig(&RCC_ClkInitStruct, FLASH_LATENCY_2) != HAL_OK)  /* 48~72MHz: 2 WS */
   {
     Error_Handler();
   }
 
   PeriphClkInit.PeriphClockSelection = RCC_PERIPHCLK_ADC;
-  PeriphClkInit.AdcClockSelection = RCC_ADCPCLK2_DIV6;
+  PeriphClkInit.AdcClockSelection = RCC_ADCPCLK2_DIV6;     /* 12MHz (최대 14MHz) */
   if (HAL_RCCEx_PeriphCLKConfig(&PeriphClkInit) != HAL_OK)
   {
     Error_Handler();
@@ -261,10 +324,113 @@ static void MX_ADC1_Init(void)
     Error_Handler();
   }
   /* USER CODE BEGIN ADC1_Init 2 */
-  /* ADC1->CR1.SCAN = 1, CR2.CONT = 0 (트리거 1번 = 스캔 1회), CR2.EXTSEL = 100 (TIM3_TRGO), CR2.EXTTRIG = 1
-   * ADC1->SQR1.L = 1 (변환 2개), SQR3 = {CH0, CH1}, SMPR2 = 55.5 사이클
-   * CR2.DMA = 1 은 HAL_ADC_Start_DMA() 가 설정한다. ADC 클럭 prescaler (RCC->CFGR.ADCPRE, 64/6 = 10.67MHz) 는 SystemClock_Config() */
+  /* ADC1->CR1.SCAN = 1, CR2.CONT = 0, CR2.EXTSEL = 100 (TIM3_TRGO), CR2.EXTTRIG = 1
+   * SQR1.L = 1 (변환 2개), SQR3 = {CH0, CH1}, SMPR2 = 55.5 사이클, ADC 클럭 72/6 = 12MHz */
   /* USER CODE END ADC1_Init 2 */
+
+}
+
+/**
+  * @brief IWDG Initialization Function
+  * @param None
+  * @retval None
+  */
+static void MX_IWDG_Init(void)
+{
+
+  /* USER CODE BEGIN IWDG_Init 0 */
+
+  /* USER CODE END IWDG_Init 0 */
+
+  /* USER CODE BEGIN IWDG_Init 1 */
+
+  /* USER CODE END IWDG_Init 1 */
+  hiwdg.Instance = IWDG;
+  hiwdg.Init.Prescaler = IWDG_PRESCALER_32;
+  hiwdg.Init.Reload = 1249;
+  if (HAL_IWDG_Init(&hiwdg) != HAL_OK)
+  {
+    Error_Handler();
+  }
+  /* USER CODE BEGIN IWDG_Init 2 */
+  /* IWDG->PR = 3 (/32), IWDG->RLR = 1249 -> 40kHz/32/1250 = 1.0s (LSI 30~60kHz 오차로 0.67~1.33s) */
+  /* USER CODE END IWDG_Init 2 */
+
+}
+
+/**
+  * @brief TIM1 Initialization Function
+  * @param None
+  * @retval None
+  */
+static void MX_TIM1_Init(void)
+{
+
+  /* USER CODE BEGIN TIM1_Init 0 */
+
+  /* USER CODE END TIM1_Init 0 */
+
+  TIM_ClockConfigTypeDef sClockSourceConfig = {0};
+  TIM_MasterConfigTypeDef sMasterConfig = {0};
+  TIM_OC_InitTypeDef sConfigOC = {0};
+  TIM_BreakDeadTimeConfigTypeDef sBreakDeadTimeConfig = {0};
+
+  /* USER CODE BEGIN TIM1_Init 1 */
+
+  /* USER CODE END TIM1_Init 1 */
+  htim1.Instance = TIM1;
+  htim1.Init.Prescaler = 0;
+  htim1.Init.CounterMode = TIM_COUNTERMODE_UP;
+  htim1.Init.Period = PWM_ARR;
+  htim1.Init.ClockDivision = TIM_CLOCKDIVISION_DIV1;
+  htim1.Init.RepetitionCounter = 0;
+  htim1.Init.AutoReloadPreload = TIM_AUTORELOAD_PRELOAD_ENABLE;
+  if (HAL_TIM_Base_Init(&htim1) != HAL_OK)
+  {
+    Error_Handler();
+  }
+  sClockSourceConfig.ClockSource = TIM_CLOCKSOURCE_INTERNAL;
+  if (HAL_TIM_ConfigClockSource(&htim1, &sClockSourceConfig) != HAL_OK)
+  {
+    Error_Handler();
+  }
+  if (HAL_TIM_PWM_Init(&htim1) != HAL_OK)
+  {
+    Error_Handler();
+  }
+  sMasterConfig.MasterOutputTrigger = TIM_TRGO_RESET;
+  sMasterConfig.MasterSlaveMode = TIM_MASTERSLAVEMODE_DISABLE;
+  if (HAL_TIMEx_MasterConfigSynchronization(&htim1, &sMasterConfig) != HAL_OK)
+  {
+    Error_Handler();
+  }
+  sConfigOC.OCMode = TIM_OCMODE_PWM1;
+  sConfigOC.Pulse = 0;
+  sConfigOC.OCPolarity = TIM_OCPOLARITY_HIGH;
+  sConfigOC.OCNPolarity = TIM_OCNPOLARITY_HIGH;
+  sConfigOC.OCFastMode = TIM_OCFAST_DISABLE;
+  sConfigOC.OCIdleState = TIM_OCIDLESTATE_RESET;
+  sConfigOC.OCNIdleState = TIM_OCNIDLESTATE_RESET;
+  if (HAL_TIM_PWM_ConfigChannel(&htim1, &sConfigOC, TIM_CHANNEL_1) != HAL_OK)
+  {
+    Error_Handler();
+  }
+  sBreakDeadTimeConfig.OffStateRunMode = TIM_OSSR_DISABLE;
+  sBreakDeadTimeConfig.OffStateIDLEMode = TIM_OSSI_DISABLE;
+  sBreakDeadTimeConfig.LockLevel = TIM_LOCKLEVEL_OFF;
+  sBreakDeadTimeConfig.DeadTime = 0;
+  sBreakDeadTimeConfig.BreakState = TIM_BREAK_DISABLE;
+  sBreakDeadTimeConfig.BreakPolarity = TIM_BREAKPOLARITY_HIGH;
+  sBreakDeadTimeConfig.AutomaticOutput = TIM_AUTOMATICOUTPUT_DISABLE;
+  if (HAL_TIMEx_ConfigBreakDeadTime(&htim1, &sBreakDeadTimeConfig) != HAL_OK)
+  {
+    Error_Handler();
+  }
+  /* USER CODE BEGIN TIM1_Init 2 */
+  /* TIM1: 72MHz / (PSC+1 = 1) / (ARR+1 = 3600) = 20kHz
+   *   TIM1->CCMR1.OC1M = 110 (PWM1), CCER.CC1E = 1, BDTR.MOE = 1 (고급 타이머라 MOE 없으면 출력 안 나옴) */
+  /* USER CODE END TIM1_Init 2 */
+  HAL_TIM_MspPostInit(&htim1);
 
 }
 
@@ -282,12 +448,13 @@ static void MX_TIM3_Init(void)
 
   TIM_ClockConfigTypeDef sClockSourceConfig = {0};
   TIM_MasterConfigTypeDef sMasterConfig = {0};
+  TIM_OC_InitTypeDef sConfigOC = {0};
 
   /* USER CODE BEGIN TIM3_Init 1 */
 
   /* USER CODE END TIM3_Init 1 */
   htim3.Instance = TIM3;
-  htim3.Init.Prescaler = 63;
+  htim3.Init.Prescaler = 71;
   htim3.Init.CounterMode = TIM_COUNTERMODE_UP;
   htim3.Init.Period = 999;
   htim3.Init.ClockDivision = TIM_CLOCKDIVISION_DIV1;
@@ -301,16 +468,30 @@ static void MX_TIM3_Init(void)
   {
     Error_Handler();
   }
+  if (HAL_TIM_OC_Init(&htim3) != HAL_OK)
+  {
+    Error_Handler();
+  }
   sMasterConfig.MasterOutputTrigger = TIM_TRGO_UPDATE;
   sMasterConfig.MasterSlaveMode = TIM_MASTERSLAVEMODE_DISABLE;
   if (HAL_TIMEx_MasterConfigSynchronization(&htim3, &sMasterConfig) != HAL_OK)
   {
     Error_Handler();
   }
+  sConfigOC.OCMode = TIM_OCMODE_TOGGLE;
+  sConfigOC.Pulse = 0;
+  sConfigOC.OCPolarity = TIM_OCPOLARITY_HIGH;
+  sConfigOC.OCFastMode = TIM_OCFAST_DISABLE;
+  if (HAL_TIM_OC_ConfigChannel(&htim3, &sConfigOC, TIM_CHANNEL_1) != HAL_OK)
+  {
+    Error_Handler();
+  }
   /* USER CODE BEGIN TIM3_Init 2 */
-  /* TIM3: 64MHz / (PSC+1 = 64) = 1MHz, ARR = 999 -> 1kHz 업데이트 이벤트.
-   *   TIM3->PSC = 63, TIM3->ARR = 999, TIM3->CR2.MMS = 010 (업데이트 이벤트 -> TRGO -> ADC1 외부 트리거) */
+  /* TIM3: 72MHz / (PSC+1 = 72) = 1MHz, ARR = 999 -> 1kHz 업데이트 이벤트
+   *   TIM3->CR2.MMS = 010 (업데이트 -> TRGO -> ADC1 외부 트리거)
+   *   TIM3->CCMR1.OC1M = 011 (토글), CCR1 = 0 -> PA6가 1ms마다 뒤집힘 = 500Hz 구형파 */
   /* USER CODE END TIM3_Init 2 */
+  HAL_TIM_MspPostInit(&htim3);
 
 }
 
@@ -400,12 +581,12 @@ static void MX_GPIO_Init(void)
 /* ------------------------------------------------------------------------- */
 /* HAL 콜백 (ISR 아님, HAL_DMA_IRQHandler 가 호출)                              */
 /* ------------------------------------------------------------------------- */
-void HAL_ADC_ConvHalfCpltCallback(ADC_HandleTypeDef *hadc)   /* 앞 절반이 채워짐 (DMA 는 뒤 절반에 쓰는 중) */
+void HAL_ADC_ConvHalfCpltCallback(ADC_HandleTypeDef *hadc)   /* 앞 절반이 채워짐 */
 {
     if (hadc->Instance == ADC1) { process_half(&adc_buf[0]); half_events++; }
 }
 
-void HAL_ADC_ConvCpltCallback(ADC_HandleTypeDef *hadc)       /* 뒤 절반이 채워짐 (DMA 는 앞 절반으로 되돌아감) */
+void HAL_ADC_ConvCpltCallback(ADC_HandleTypeDef *hadc)       /* 뒤 절반이 채워짐 */
 {
     if (hadc->Instance == ADC1) { process_half(&adc_buf[BUF_LEN / 2]); full_events++; }
 }
@@ -418,9 +599,14 @@ void HAL_ADC_ConvCpltCallback(ADC_HandleTypeDef *hadc)       /* 뒤 절반이 �
 void Error_Handler(void)
 {
   /* USER CODE BEGIN Error_Handler_Debug */
-  /* User can add his own implementation to report the HAL error return state */
+  /* LD2 빠르게 깜빡임 = 초기화 실패 (클럭 설정 실패면 HSE BYPASS/MCO 확인).
+   * 인터럽트가 꺼져 있어 HAL_Delay 대신 빈 루프로 지연. IWDG가 켜진 뒤라면 약 1초 후 리셋된다. */
   __disable_irq();
+  __HAL_RCC_GPIOA_CLK_ENABLE();
+  GPIOA->CRL = (GPIOA->CRL & ~(0xFUL << 20)) | (0x2UL << 20);   /* PA5 출력 2MHz push-pull */
   while (1) {
+    GPIOA->ODR ^= GPIO_PIN_5;
+    for (volatile uint32_t i = 0; i < 200000; i++) { }
   }
   /* USER CODE END Error_Handler_Debug */
 }
