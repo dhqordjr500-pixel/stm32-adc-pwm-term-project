@@ -1,40 +1,64 @@
 # Proteus 시뮬레이션 · AD2 측정 가이드
 
-## 1. 빌드
-PlatformIO에서 Build → `.pio/build/nucleo_f103rb/firmware.elf` 생성
+## 1. 빌드 환경 (PlatformIO)
+
+| 환경 | 용도 | 펌웨어 위치 |
+|---|---|---|
+| `nucleo_f103rb` | 실보드 (HSE 72MHz) | `.pio/build/nucleo_f103rb/firmware.elf` |
+| `proteus` | Proteus 시뮬레이션 (HSI 64MHz) | `.pio/build/proteus/firmware.elf` |
+| `exp_psc63` | 실험 A: 예제의 TIM3 PSC 63 재현 | 실보드에 Upload |
+| `exp_iwdg` | 실험 B: IWDG 타임아웃 측정 | 실보드에 Upload |
+
+VS Code PlatformIO 사이드바 → PROJECT TASKS → 환경 이름 → General → Build / Upload
+
+> 시리얼 포트(`monitor_port`)는 자동 감지한다. 안 잡히면 `platformio.ini`의 `[env:nucleo_f103rb]`에 `monitor_port = COMx`를 PC에 맞게 추가한다.
 
 ## 2. Proteus 시뮬레이션
-교수님 파일 `STM32F103R_ArduinoPinmap.pdsprj` 사용 (안의 MCU 모델은 STM32F103C8. 쓰는 핀은 C8에도 다 있음)
 
-1. MCU 더블클릭 → **Program File**에 `firmware.elf` 지정
-2. 연결
-   - PA0: 가변저항(POT-HG) 가운데 다리, 양 끝은 3.3V / GND
-   - PA1: GND에 연결하거나 가변저항 하나 더
-   - PA2(TX): **Virtual Terminal** RXD, 115200 8N1
-   - PA8: **Oscilloscope** A 채널 (PWM)
-   - PA6: Oscilloscope B 채널 (샘플링 모니터)
-   - PA5: LED + 저항
-3. 실행해서 가변저항을 돌리면 터미널 DUTY 값과 오실로스코프 펄스 폭이 같이 바뀌는지 확인
-4. 캡처할 것: 회로 전체, 터미널 출력, 오실로스코프 파형
+교수님 파일 `STM32F103R_ArduinoPinmap.pdsprj` 사용. 안의 MCU 모델은 **STM32F103C8**이고, 이 프로젝트가 쓰는 핀(PA0, PA1, PA2, PA3, PA5, PA6, PA8)은 C8에도 모두 있다.
 
-> 시뮬레이션에서 LED가 빠르게 깜빡이기만 하고 터미널에 아무것도 안 나오면, HSE 클럭 설정에서 막힌 것. 이 내용도 디버깅 기록으로 남길 것.
+**왜 따로 빌드하나**: Proteus에는 Nucleo의 ST-Link가 공급하는 8MHz 외부 클럭이 없어서, HSE BYPASS 설정이면 클럭 초기화가 실패하고 Error_Handler(LD2 깜빡임)로 빠진다. `proteus` 환경은 `-DSIM_PROTEUS`로 빌드되어 HSI/2 × 16 = 64MHz를 쓰고, TIM3 PSC 63, TIM1 ARR 3199로 바꿔서 1kHz / 20kHz를 유지한다.
+
+1. `proteus` 환경을 Build
+2. MCU(U2) 더블클릭 → **Program File** = `.pio/build/proteus/firmware.elf`
+3. 회로 (템플릿에 이미 있음 + 추가한 것)
+   - RV1 → AD0 = PA0 (CH0), RV2 → AD1 = PA1 (CH1)
+   - 가상 터미널: TXD = IO1 = PA2, **Baud Rate 115200**, 8N1
+   - 가상 오실로스코프: A = IO13 (PA5, LED), **B = PA6** (샘플링 모니터), **C = PA8** (PWM)
+4. ▶ 실행. 창이 안 뜨면 Debug 메뉴 → Virtual Terminal / Digital Oscilloscope
+5. 오실로스코프: 채널 B, C **2V/div**, Horizontal **20µs/div**(PWM) 또는 **1ms/div**(PA6), Trigger Source **C**, Level 0~2
+6. 정상: 터미널에 `SYSCLK=64000000 Hz`, RV1을 바꾸면 DUTY와 분홍(C) 펄스 폭이 같이 바뀜
 
 ## 3. AD2 실측 (WaveForms)
-**GND는 꼭 보드 GND와 AD2 GND(검정)를 먼저 연결.**
 
-| 측정 | AD2 연결 | 도구 | 기대값 |
-|---|---|---|---|
-| PWM 주파수·듀티 | Scope CH1 (1+) → PA8 (D7) | Scope → Measure: Frequency, Duty | 20.00kHz, 듀티는 가변저항 따라 0~100% |
-| 샘플링 주기 | Scope CH2 (2+) → PA6 (D12) | Scope → Measure: Frequency / 커서 | 500Hz 구형파, 에지 간격 1.000ms = 1kHz 샘플링 |
-| UART 프레임 | Logic DIO0 → PA2 | Logic → + → UART, 115200, 8N1 | 비트 폭 8.68µs, 디코딩 결과가 터미널 문자열과 같음 |
-| 입력 신호 (선택) | Wavegen W1 → PA0 (가변저항 대신) | Wavegen: Sine 1Hz, Offset 1.65V, Amp 1.5V | 듀티가 1초 주기로 오르내림 |
+**GND를 먼저 연결한다.** 아두이노 헤더가 암(female)이라 AD2 선을 바로 꽂을 수 없으면, 보드 양옆의 모포 헤더(수 핀)를 쓴다. 모포 헤더는 ST-LINK 쪽 끝이 1번이다.
 
-- PA2는 기본 설정에서 아두이노 D1 핀에 연결돼 있지 않음. 모포 헤더(CN10)의 PA2 핀에 물릴 것 (보드 핀맵에서 위치 확인).
-- **Wavegen은 0~3.3V를 절대 넘기지 말 것** (Offset 1.65V + Amp 1.5V = 최대 3.15V). 넘으면 MCU가 상할 수 있음.
+| AD2 선 | 보드 핀 | 모포 헤더 |
+|---|---|---|
+| GND (검정) | GND | CN7 20번 |
+| 1+ (주황) | PA8 (D7) | CN10 23번 |
+| 1− (주황/흰) | GND | CN7 8번 |
+| 2+ (파랑) | PA6 (D12) — 실험 B에서는 PA5 (D13) | CN10 13번 / 11번 |
+| 2− (파랑/흰) | GND | CN10 9번 |
+| W1 (노랑) | PA0 (A0) | CN7 28번 |
 
-## 4. 디버깅 기록 아이디어 (가산점: AD2로 원인 확인)
-일부러 문제를 만들고 AD2로 원인을 찾는 과정을 캡처하면 됨. 커밋도 따로 남길 것.
+V+ (빨강), V− (흰색) 전원선은 쓰지 않는다.
 
-1. **클럭 불일치**: TIM3 PSC를 예제 값 63으로 되돌리면 PA6이 500Hz가 아니라 562.5Hz → 샘플링이 1.125kHz로 틀어진 걸 AD2로 발견 → PSC 71로 수정
-2. **MOE 누락**: `HAL_TIM_PWM_Start` 대신 `TIM1->CCER |= TIM_CCER_CC1E; TIM1->CR1 |= TIM_CR1_CEN;`만 하면 PA8 출력이 없음 → TIM1이 고급 타이머라 BDTR.MOE 필요한 걸 확인
-3. **IWDG 리셋**: 루프에 `HAL_Delay(1500)`을 넣으면 터미널에 `[RESET] by IWDG`가 반복됨 → 블로킹 지연이 워치독을 넘긴 원인 확인
+### 측정 항목
+
+| 측정 | 설정 | 기대값 |
+|---|---|---|
+| PWM 주파수·듀티 | Scope CH1, 20µs/div, Measure: Frequency, PosDuty | 20.000kHz, 듀티는 입력 따라 변함 |
+| 샘플링 주기 | Scope CH2 (PA6), 1ms/div, Measure: Frequency | 500Hz (에지 간격 1ms = 1kHz 샘플링) |
+| 입력 신호 | Wavegen W1: Sine 0.5Hz, Amplitude 1.5V, Offset 1.65V | 0.15~3.15V. **3.3V를 넘기지 않는다** |
+| UART | PC 시리얼 모니터 115200 | `CH0=... DUTY=... CB=31/s` |
+
+### 실험 A: TIM3 분주 오류 재현 (`exp_psc63`)
+- 예제(64MHz)의 PSC 63을 72MHz에 그대로 쓰면 72MHz / 64 / 1000 = 1.125kHz → PA6 **562.5Hz**
+- `exp_psc63` Upload → CH2 측정 → `nucleo_f103rb` Upload → 500Hz로 돌아오는지 확인
+
+### 실험 B: IWDG 타임아웃 측정 (`exp_iwdg`)
+- 5초 뒤 IWDG 갱신을 멈추는 순간 LD2(PA5)를 HIGH로 만들고, 리셋되면 GPIO가 초기화되어 LOW가 된다 → **PA5 HIGH 펄스 폭 = 실제 IWDG 타임아웃**
+- 2+를 PA5로 옮기고 `exp_iwdg` Upload → Trigger CH2 Rising, **200ms/div**, Measure: **PosWidth**
+- 기대값: 계산 1.0s, LSI 오차(30~60kHz)로 0.67~1.33s. 측정값으로 실제 LSI 주파수 = 40kHz × 1.0s / 측정값
+- 끝나면 `nucleo_f103rb`로 다시 Upload
