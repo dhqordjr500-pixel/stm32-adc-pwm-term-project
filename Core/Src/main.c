@@ -36,7 +36,7 @@
  *   TIM3 트리거: 72MHz / ((71+1) x (999+1)) = 1kHz
  *   ADC 변환 : (55.5 + 12.5) / 12MHz = 5.67us/채널, 2채널 11.3us << 1ms
  *   USART2   : 36MHz / (16 x 115200) = 19.53 -> HAL 정수 연산으로 BRR 0x138 (19.5) -> 115,385bps (오차 +0.16%)
- *   IWDG     : LSI 40kHz / 32 = 1.25kHz, (1249+1) / 1.25kHz = 1.0s
+ *   IWDG     : T = (RLR+1) x PR / f_LSI = (1249+1) x 32 / 40000Hz = 1.0s
  *   DMA 버퍼 : 2채널 x 32스캔 x 2 = 128, 절반 = 32ms, HT/TC 각 15.6회/s (합 31.25회/s)
  */
 /* USER CODE END Header */
@@ -396,7 +396,7 @@ static void MX_IWDG_Init(void)
     Error_Handler();
   }
   /* USER CODE BEGIN IWDG_Init 2 */
-  /* IWDG->PR = 3 (/32), IWDG->RLR = 1249 -> 40kHz/32/1250 = 1.0s (LSI 30~60kHz 오차로 0.67~1.33s) */
+  /* IWDG->PR = 3 (/32), IWDG->RLR = 1249 -> T = (1249+1) x 32 / 40000Hz = 1.0s (LSI 30~60kHz 오차로 0.67~1.33s) */
   /* USER CODE END IWDG_Init 2 */
 
 }
