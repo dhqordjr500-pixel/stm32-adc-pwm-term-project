@@ -56,9 +56,9 @@ CH0 평균이 2048을 넘으면 LD2(PA5) 켬.
 
 | 커밋 | 내용 |
 |---|---|
-| `6f3bbb3` | CubeMX `.ioc`를 코드 설정(72MHz, TIM1, TIM3 CH1, IWDG)과 일치시키고 재생성. diff 검토 결과 동작 차이 없음 |
-| `db7bce3` | `SIM_PROTEUS` 빌드: Proteus에 HSE 클럭원이 없어서 HSI/2 × 16 = 64MHz, TIM3 PSC 63, TIM1 ARR 3199 사용 |
-| `ad9afb3` | UART 주석을 HAL 실제 값(BRR 0x138 = 19.5, +0.16%)으로 수정. 실험용 빌드 `exp_psc63`, `exp_iwdg` 추가 |
+| `a335063` | CubeMX `.ioc`를 코드 설정(72MHz, TIM1, TIM3 CH1, IWDG)과 일치시키고 재생성. diff 검토 결과 동작 차이 없음 |
+| `8cc085a` | `SIM_PROTEUS` 빌드: Proteus에 HSE 클럭원이 없어서 HSI/2 × 16 = 64MHz, TIM3 PSC 63, TIM1 ARR 3199 사용 |
+| `e267897` | UART 주석을 HAL 실제 값(BRR 0x138 = 19.5, +0.16%)으로 수정. 실험용 빌드 `exp_psc63`, `exp_iwdg` 추가 |
 
 - `exp_psc63`: TIM3 PSC를 예제 값 63으로 되돌려 72MHz에서 1.125kHz(PA6 562.5Hz)가 되는 것을 AD2로 확인하는 용도
 - `exp_iwdg`: 5초 뒤 IWDG 갱신을 멈추고 LD2(PA5)를 HIGH로 둔다. 리셋되면 LOW로 돌아가므로 HIGH 펄스 폭이 실제 IWDG 타임아웃
