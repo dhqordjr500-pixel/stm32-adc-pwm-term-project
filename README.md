@@ -3,7 +3,8 @@
 입력 전압을 1kHz로 샘플링(ADC + DMA)해서 20kHz PWM 듀티를 제어하고, 결과를 UART로 출력하는 Nucleo-F103RB 프로젝트.
 
 ## 시연 동영상
-- YouTube: (링크) — 공개 방식: (전체 공개 / 일부 공개 + sckim@hknu.kr 공유)
+- YouTube: https://youtu.be/Gig7Iw0cZr8 — 공개 방식: **일부 공개** (sckim@hknu.kr 공유)
+- 3분 40초: 설계 설명 → Proteus 시뮬레이션 → 실보드·AD2 측정 → 디버깅 → IWDG
 
 ## 스펙
 
@@ -39,16 +40,27 @@ CH0=2214 (1784mV) CH1=2036  DUTY= 54.0%  CB=31/s
 |---|---|---|---|
 | SYSCLK | 72MHz | 64MHz | `SYSCLK=72000000 Hz` |
 | PWM 주파수 | 20kHz | 1주기 50µs → 20kHz | **20.000kHz** |
-| 샘플링 주기 | 1ms (PA6 500Hz) | 콜백 31~33회/s | PA6 **499.99Hz** |
+| 샘플링 주기 | 1ms (PA6 500Hz) | 콜백 31~33회/s | PA6 **500.00Hz** |
 | DMA 콜백 | 31.25회/s | 31~33회/s | 31~32회/s |
 | 듀티 | ADC / 4096 | RV1 46% → 45.9% | Wavegen 입력에 따라 8~97% |
-| IWDG | 1.0s | - | 5초 정지 후 약 1초 뒤 리셋 반복 |
+| IWDG | 1.0s | - | PA5 HIGH 폭 **1.055s** (실제 LSI ≈ 37.9kHz) |
+| 실험: TIM3 PSC 63 | PA6 562.5Hz | - | PA6 **562.48Hz**, 콜백 35회/s |
 
 | 배선 | AD2: PWM 20.000kHz, PA6 499.99Hz |
 |---|---|
 | ![배선](screenshot/06_wiring.jpg) | ![AD2](screenshot/11_scope_sampling_500hz.png) |
 | **실보드 시리얼** | **Proteus 오실로스코프 (PWM)** |
 | ![시리얼](screenshot/01_serial_72mhz.png) | ![Proteus](screenshot/15_proteus_scope_pwm.png) |
+
+## 디버깅 (AD2)
+
+| 프로브 −선 오결선: 0 ~ −3.3V로 뒤집힘 | 1−·2−를 GND로 옮긴 뒤 |
+|---|---|
+| ![오결선](screenshot/21a_debug_probe_minus_wrong.png) | ![수정](screenshot/10_scope_duty_high.png) |
+| **실험: PSC 63 그대로 → PA6 562.48Hz** | **IWDG 타임아웃: PA5 HIGH 1.055s** |
+| ![PSC63](screenshot/20_exp_psc63_scope_562hz.png) | ![IWDG](screenshot/22_iwdg_pulse_width.png) |
+
+증상 → 가설 → 확인 → 원인 → 조치 기록은 보고서 5장에 있다 (총 6건, AD2 4건).
 
 사진 전체는 [`screenshot/`](screenshot/) 폴더에 있다.
 
