@@ -3,7 +3,7 @@
 입력 전압을 1kHz로 샘플링(ADC + DMA)해서 20kHz PWM 듀티를 제어하고, 결과를 UART로 출력하는 Nucleo-F103RB 프로젝트.
 
 ## 시연 동영상
-- YouTube: https://youtu.be/Gig7Iw0cZr8 — 공개 방식: **일부 공개** (sckim@hknu.kr 공유)
+- YouTube: https://youtu.be/Gig7Iw0cZr8 — 공개 방식: **전체 공개**
 - 3분 40초: 설계 설명 → Proteus 시뮬레이션 → 실보드·AD2 측정 → 디버깅 → IWDG
 
 ## 스펙
@@ -33,6 +33,12 @@
 SYSCLK=72000000 Hz, ADC 1kHz x2ch / PWM 20kHz / UART 115200
 CH0=2214 (1784mV) CH1=2036  DUTY= 54.0%  CB=31/s
 ```
+
+## 회로
+- 실보드 배선도 (Nucleo–AD2): [`docs/wiring_diagram.png`](docs/wiring_diagram.png)
+- Proteus 회로: `STM32F103R_ArduinoPinmap.pdsprj` (STM32F103C8 모델, 펌웨어는 `.pio/build/proteus/firmware.elf` 상대경로)
+
+![배선도](docs/wiring_diagram.png)
 
 ## 측정 결과
 
